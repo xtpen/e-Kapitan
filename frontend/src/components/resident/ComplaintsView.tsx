@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { isMobile, normalizeMobile } from '../../lib/phone';
 import {
   CheckCircle2,
   ChevronDown,
@@ -44,7 +45,6 @@ const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const FILE_TYPES = ['image/jpeg', 'image/png', 'application/pdf'];
 
 type Errors = Partial<Record<'date' | 'location' | 'description' | 'files' | 'consent' | 'mobile', string>>;
-const isMobile = (v: string) => /^09d{9}$/.test(v.replace(/[s-]/g, ''));
 
 /** Everyday name and icon for each kind of problem. The stored category stays the same. */
 const CATEGORY: Record<IncidentCategory, { label: string; icon: LucideIcon }> = {
@@ -129,7 +129,7 @@ export const ComplaintsView: React.FC = () => {
       purok,
       incidentDateTime: date,
       ...(isGuest
-        ? { isAnonymous: !guestName.trim(), reporterName: guestName.trim() || 'Anonymous Guest', reporterContact: guestMobile.trim() || 'Not provided' }
+        ? { isAnonymous: !guestName.trim(), reporterName: guestName.trim() || 'Anonymous Guest', reporterContact: guestMobile.trim() ? normalizeMobile(guestMobile) : 'Not provided' }
         : { isAnonymous: anonymous, reporterName: currentUser.name, reporterContact: currentUser.email }),
     });
     if (anonymous || isGuest) setMyAnonymousIds(ids => [created.id, ...ids]);

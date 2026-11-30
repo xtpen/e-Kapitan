@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { isMobile, normalizeMobile } from '../../lib/phone';
 import { Check, Search, UserPlus, X } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import { ROLE_ACCESS } from '../../data/mockData';
@@ -73,7 +74,6 @@ const POSITIONS = [
 ];
 
 const isEmail = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
-const isMobile = (v: string) => /^09\d{9}$/.test(v.replace(/[\s-]/g, ''));
 
 const blank = { name: '', position: '', role: 'desk' as StaffRole, access: ROLE_ACCESS.desk, email: '', mobile: '' };
 
@@ -157,7 +157,7 @@ export const AdminPersonnel: React.FC = () => {
       role: form.role,
       access: form.access,
       email: form.email.trim(),
-      mobile: form.mobile.replace(/[\s-]/g, ''),
+      mobile: normalizeMobile(form.mobile),
     };
     if (panel === 'add') {
       if (!validate()) return;

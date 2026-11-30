@@ -17,7 +17,7 @@ const signIn = async () => {
   render(<App />);
   await user.click(screen.getAllByRole('button', { name: 'Sign in' })[0]);
   const dialog = await screen.findByRole('dialog');
-  await user.type(within(dialog).getByLabelText(/email or mobile number/i), 'maria@email.ph');
+  await user.type(within(dialog).getByLabelText(/^email/i), 'maria@email.ph');
   await user.type(within(dialog).getByLabelText(/^password/i), 'secret12');
   await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
   return user;
@@ -33,7 +33,7 @@ describe('seed accounts', () => {
     render(<App />);
     await user.click(screen.getAllByRole('button', { name: 'Sign in' })[0]);
     const dialog = await screen.findByRole('dialog');
-    await user.type(within(dialog).getByLabelText(/email or mobile number/i), email);
+    await user.type(within(dialog).getByLabelText(/^email/i), email);
     await user.type(within(dialog).getByLabelText(/^password/i), 'secret12');
     await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
     return user;

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { isMobile, normalizeMobile } from '../../lib/phone';
 import { AlertTriangle, Search, UserPlus } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import type { DuplicateRecordFlag, Resident, ResidentStatus } from '../../types';
@@ -41,7 +42,6 @@ const age = (birth: string) => {
 };
 const longDate = (iso: string) =>
   new Date(`${iso}T00:00:00`).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
-const isMobileNo = (v: string) => /^09\d{9}$/.test(v.replace(/[\s-]/g, ''));
 
 const tags = (r: Resident) =>
   [
@@ -200,7 +200,7 @@ export const AdminResidents: React.FC = () => {
       else if (form.birthDate > new Date().toISOString().slice(0, 10)) e.birthDate = 'The birthdate cannot be in the future.';
     }
     if (form.address.trim().length < 3) e.address = 'Enter the house number and street.';
-    if (form.contactNumber && !isMobileNo(form.contactNumber)) e.contactNumber = 'Use an 11-digit number that starts with 09, or leave it blank.';
+    if (form.contactNumber && !isMobile(form.contactNumber)) e.contactNumber = 'Use an 11-digit number that starts with 09, or leave it blank.';
     setErrors(e);
     return Object.keys(e).length === 0;
   };
@@ -218,7 +218,7 @@ export const AdminResidents: React.FC = () => {
       purok: form.purok,
       householdId: form.householdId === 'new' ? `hh-${Date.now()}` : form.householdId,
       isHouseholdHead: form.householdId === 'new',
-      contactNumber: form.contactNumber.trim(),
+      contactNumber: form.contactNumber.trim() ? normalizeMobile(form.contactNumber) : '',
       email: form.email.trim() || undefined,
       occupation: form.occupation.trim() || 'Not stated',
       isSenior: age(form.birthDate) >= 60,
@@ -240,7 +240,7 @@ export const AdminResidents: React.FC = () => {
       civilStatus: form.civilStatus,
       address: form.address.trim(),
       purok: form.purok,
-      contactNumber: form.contactNumber.trim(),
+      contactNumber: form.contactNumber.trim() ? normalizeMobile(form.contactNumber) : '',
       email: form.email.trim() || undefined,
       occupation: form.occupation.trim() || 'Not stated',
       isPWD: form.isPWD,

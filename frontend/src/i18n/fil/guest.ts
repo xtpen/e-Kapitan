@@ -40,6 +40,7 @@ export default {
   'Book a visit to the hall': 'Mag-book ng pagbisita sa hall',
   'Follow all your requests in one place': 'Subaybayan ang lahat ng request mo sa iisang lugar',
   'Leave guest mode': 'Umalis sa guest mode',
+  'Back to the welcome page': 'Bumalik sa welcome page',
 
   /* Sign up to … */
   'An account lets the barangay know the request is really from you. It is free.':

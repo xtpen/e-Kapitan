@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
+import { isMobile, normalizeMobile } from '../../lib/phone';
 import { CheckCircle2 } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import { useLanguage, useT } from '../../i18n';
 import { Button, Field, Input, StatusPill, initialsOf } from '../ui';
 import { FormActions, IconCircle, Page, PageTitle, Section, SectionLink } from './kit';
 
-const isMobile = (v: string) => /^09\d{9}$/.test(v.replace(/[\s-]/g, ''));
 const isEmail = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
 
 const longDate = (iso: string, locale = 'en-US') =>
@@ -64,7 +64,7 @@ export const ProfileView: React.FC = () => {
     if (email.trim() && !isEmail(email)) errs.email = t('Check your email, or leave it blank.');
     setContactErrors(errs);
     if (Object.keys(errs).length || !resident) return;
-    updateResidentContact(resident.id, { contactNumber: mobile.trim(), email: email.trim() || undefined });
+    updateResidentContact(resident.id, { contactNumber: normalizeMobile(mobile), email: email.trim() || undefined });
     setEditingContact(false);
     setContactSaved(true);
   };
