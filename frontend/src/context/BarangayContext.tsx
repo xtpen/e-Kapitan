@@ -1,4 +1,7 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import { normalizeMobile } from '../lib/phone';
+import type { User } from '@supabase/supabase-js';
+import { supabase, usingSupabase, friendlyAuthError, setRememberMe, openedFromResetLink } from '../lib/supabase';
 import { savedTextSizeIsLarge } from './preferencesStorage';
 import { 
   UserRole, 
@@ -62,6 +65,19 @@ interface BarangayContextType {
   setCurrentRole: (role: UserRole) => void;
   currentUser: UserProfile;
   switchUserRole: (role: UserRole) => void;
+
+  /** True when connected to Supabase (frontend/.env.local has keys); false means demo data and demo sign-in. */
+  usingSupabase: boolean;
+  /** Real sign-in. Returns an error message to show, or null when signed in. */
+  signIn: (email: string, password: string, remember: boolean) => Promise<string | null>;
+  /** Real sign-up. The account starts 'pending' until staff verify the person. */
+  signUp: (data: SignUpData) => Promise<{ error?: string; field?: 'email'; needsEmailConfirm?: boolean }>;
+  /** Password reset: email a link; opening it sets passwordRecovery, then saving the new password signs them in. */
+  sendResetLink: (email: string) => Promise<string | null>;
+  passwordRecovery: boolean;
+  setNewPassword: (password: string) => Promise<string | null>;
+  /** Leave the "Choose a new password" screen without saving (signs the reset session out). */
+  cancelPasswordRecovery: () => void;
 
   // Navigation
   activeTab: string;
@@ -165,6 +181,15 @@ interface BarangayContextType {
   removeToast: (id: string) => void;
 }
 
+export interface SignUpData {
+  name: string;
+  email: string;
+  mobile: string;
+  address: string;
+  password: string;
+  idFile: File | null;
+}
+
 const BarangayContext = createContext<BarangayContextType | undefined>(undefined);
 
 const ROLE_PROFILES: Record<UserRole, UserProfile> = {
@@ -228,7 +253,7 @@ const SAMPLE_APPOINTMENTS: Appointment[] = [
 ];
 
 export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [isAuthenticated, setIsAuthenticatedState] = useState<boolean>(false);
   const [currentRole, setCurrentRole] = useState<UserRole>('citizen');
   const [currentUser, setCurrentUser] = useState<UserProfile>(ROLE_PROFILES.citizen);
   const [activeTab, setActiveTab] = useState<string>('home');
@@ -312,6 +337,153 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       ipAddress: '192.168.1.45 (Local Node)'
     };
     setAuditLogs((prev) => [newLog, ...prev]);
+  };
+
+  /* ---------- Real sign-in (Supabase). Without keys, the demo sign-in (switchUserRole) is used. ---------- */
+  // Who is signed in, so a repeated sign-in event (e.g. returning to the tab) doesn't reset the page.
+  const signedInId = useRef<string | null>(null);
+  // While true, a sign-in event doesn't enter the app yet (sign-up thank-you screen, password reset).
+  const holdAuth = useRef(openedFromResetLink);
+  // Opened from the reset email: show "Choose a new password" instead of entering the app.
+  const [passwordRecovery, setPasswordRecovery] = useState(openedFromResetLink);
+
+  /** Signing out (every Sign out button calls this with false) also ends the Supabase session. */
+  const setIsAuthenticated = (val: boolean) => {
+    if (!val && supabase && signedInId.current) {
+      signedInId.current = null;
+      void supabase.auth.signOut();
+    }
+    setIsAuthenticatedState(val);
+  };
+
+  const loadProfile = async (user: User): Promise<UserProfile> => {
+    const { data } = await supabase!
+      .from('profiles')
+      .select('full_name, email, role, role_title, resident_id, mobile, verification_status')
+      .eq('id', user.id)
+      .maybeSingle();
+    return {
+      id: user.id,
+      name: data?.full_name || user.email || 'Resident',
+      role: (data?.role ?? 'citizen') as UserRole,
+      roleTitle: data?.role_title ?? 'Resident',
+      email: data?.email ?? user.email ?? '',
+      residentId: data?.resident_id ?? undefined,
+      mobile: data?.mobile ?? '',
+      accountStatus: data?.verification_status ?? 'pending',
+    };
+  };
+
+  const enterAs = (profile: UserProfile, welcome: boolean) => {
+    signedInId.current = profile.id;
+    setCurrentRole(profile.role);
+    setCurrentUser(profile);
+    setActiveTab(profile.role === 'citizen' ? 'home' : 'admin_overview');
+    setIsAuthenticatedState(true);
+    if (welcome) addToast(`Welcome, ${profile.name.split(' ')[0]}`, `Signed in as ${profile.roleTitle}.`, 'info');
+  };
+
+  // Restore the session on page load, and follow sign-in / sign-out events.
+  useEffect(() => {
+    if (!supabase) return;
+    let active = true;
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT') {
+        signedInId.current = null;
+        setIsAuthenticatedState(false);
+        return;
+      }
+      if (event === 'PASSWORD_RECOVERY') {
+        holdAuth.current = true;
+        setPasswordRecovery(true);
+        return;
+      }
+      if ((event === 'INITIAL_SESSION' || event === 'SIGNED_IN') && session && !holdAuth.current && signedInId.current !== session.user.id) {
+        // Load the profile outside this callback; Supabase advises against awaiting its calls in here.
+        setTimeout(async () => {
+          if (active && !holdAuth.current) enterAs(await loadProfile(session.user), event === 'SIGNED_IN');
+        }, 0);
+      }
+    });
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const signIn = async (email: string, password: string, remember: boolean) => {
+    if (!supabase) return 'Sign-in is not connected.';
+    setRememberMe(remember);
+    const { error } = await supabase.auth.signInWithPassword({ email: email.trim().toLowerCase(), password });
+    return error ? friendlyAuthError(error.message) : null;
+  };
+
+  const signUp = async (d: SignUpData) => {
+    if (!supabase) return { error: 'Sign-up is not connected.' };
+    holdAuth.current = true;
+    try {
+      const { data, error } = await supabase.auth.signUp({
+        email: d.email.trim().toLowerCase(),
+        password: d.password,
+        options: { data: { full_name: d.name.trim(), mobile: normalizeMobile(d.mobile), address: d.address.trim() } },
+      });
+      if (error) {
+        const msg = friendlyAuthError(error.message);
+        return { error: msg, field: msg.includes('already has an account') ? ('email' as const) : undefined };
+      }
+      // With email confirmation on, Supabase hides "email taken" by returning a user with no identities.
+      if (data.user && data.user.identities?.length === 0) {
+        return { error: 'This email already has an account. Sign in instead.', field: 'email' as const };
+      }
+      if (data.session && data.user) {
+        // The ID goes in the person's own private folder; staff open it to verify them.
+        if (d.idFile) {
+          const ext = d.idFile.name.split('.').pop()?.toLowerCase() || 'jpg';
+          await supabase.storage.from('uploads').upload(`${data.user.id}/valid-id.${ext}`, d.idFile, { upsert: true });
+        }
+        // Show the thank-you screen; they sign in themselves afterwards.
+        await supabase.auth.signOut();
+      }
+      return { needsEmailConfirm: !data.session };
+    } finally {
+      holdAuth.current = false;
+    }
+  };
+
+  // The link in the email comes back to this page (it must be the Site URL or in Supabase's Redirect URLs).
+  const sendResetLink = async (email: string) => {
+    if (!supabase) return null;
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), { redirectTo: window.location.origin });
+    return error ? friendlyAuthError(error.message) : null;
+  };
+
+  const setNewPassword = async (password: string) => {
+    if (!supabase) return null;
+    const { data, error } = await supabase.auth.updateUser({ password });
+    if (error || !data.user) {
+      const msg = friendlyAuthError(error?.message ?? '');
+      return /session|jwt|missing/i.test(error?.message ?? '') ? 'This reset link has expired. Request a new one from Forgot password.' : msg;
+    }
+    holdAuth.current = false;
+    clearResetLinkFromAddress();
+    setPasswordRecovery(false);
+    enterAs(await loadProfile(data.user), true);
+    return null;
+  };
+
+  /** Remove the reset link's leftovers from the address bar, so a refresh doesn't reopen the reset. */
+  const clearResetLinkFromAddress = () => {
+    if (/type=recovery/.test(window.location.hash + window.location.search)) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  };
+
+  const cancelPasswordRecovery = () => {
+    clearResetLinkFromAddress();
+    setPasswordRecovery(false);
+    holdAuth.current = false;
+    if (supabase) void supabase.auth.signOut();
   };
 
   const switchUserRole = (role: UserRole) => {
@@ -944,6 +1116,13 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setCurrentRole,
         currentUser,
         switchUserRole,
+        usingSupabase,
+        signIn,
+        signUp,
+        sendResetLink,
+        passwordRecovery,
+        setNewPassword,
+        cancelPasswordRecovery,
         activeTab,
         setActiveTab,
         largeTextMode,

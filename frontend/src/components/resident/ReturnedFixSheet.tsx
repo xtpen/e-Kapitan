@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { isMobile, normalizeMobile } from '../../lib/phone';
 import { useBarangay } from '../../context/BarangayContext';
 import type { DocumentRequest } from '../../types';
 import { Button, Field, FileUpload, Input, Textarea, todayISO } from '../ui';
@@ -11,7 +12,6 @@ import { Sheet } from './kit';
  * changes what the note asks for and sends it again (it goes back to "Sent").
  */
 
-const isMobile = (v: string) => /^09\d{9}$/.test(v.replace(/[\s-]/g, ''));
 const MAX_ID_BYTES = 5 * 1024 * 1024;
 const ID_TYPES = ['image/jpeg', 'image/png', 'application/pdf'];
 
@@ -48,7 +48,7 @@ export const ReturnedFixSheet: React.FC<{ request: DocumentRequest | null; onClo
     if (Object.keys(e).length) return;
     resubmitDocumentRequest(request.id, {
       purpose: purpose.trim(),
-      contactNumber: mobile.trim(),
+      contactNumber: normalizeMobile(mobile),
       appointmentDate: date || undefined,
       newIdFileName: idFile?.name,
       note: note.trim() || undefined,

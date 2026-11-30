@@ -275,10 +275,14 @@ const FooterLink: React.FC<{ onClick: () => void; children: React.ReactNode; dis
 );
 
 export const LandingPage: React.FC = () => {
-  const { setIsAuthenticated, switchUserRole, setActiveTab } = useBarangay();
+  const { setIsAuthenticated, switchUserRole, setActiveTab, passwordRecovery } = useBarangay();
   const [busy, setBusy] = useState<Role | null>(null);
   // Arriving from the public site's Sign in / Sign up opens the dialog on that tab.
   const [auth, setAuth] = useState<AuthScreen | null>(takePendingAuthScreen);
+  // Opened from the "Reset password" email: go straight to choosing a new password.
+  useEffect(() => {
+    if (passwordRecovery) setAuth('login');
+  }, [passwordRecovery]);
   const [legal, setLegal] = useState<LegalDocId | null>(null);
   const closeAuth = useCallback(() => setAuth(null), []);
   const { bar, scrolled } = useScrollProgress();

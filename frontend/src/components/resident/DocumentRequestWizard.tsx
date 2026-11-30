@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { isMobile, normalizeMobile } from '../../lib/phone';
 import { CheckCircle2, ChevronDown } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import type { DocumentRequest, DocumentType } from '../../types';
@@ -122,9 +123,8 @@ export const DocumentRequestWizard: React.FC<DocumentRequestWizardProps> = ({ in
     const e: Errors = {};
     if (s === 0) {
       if (!name.trim()) e.name = t('Enter your full name.');
-      const digits = mobile.replace(/[\s-]/g, '');
-      if (!digits) e.mobile = t('Enter your mobile number.');
-      else if (!/^09\d{9}$/.test(digits)) e.mobile = t('Enter an 11-digit number that starts with 09.');
+      if (!mobile.trim()) e.mobile = t('Enter your mobile number.');
+      else if (!isMobile(mobile)) e.mobile = t('Enter an 11-digit number that starts with 09.');
     }
     if (s === 1) {
       if (purpose === 'Other' && !otherPurpose.trim()) e.otherPurpose = t('Tell us what the document is for.');
@@ -174,7 +174,7 @@ export const DocumentRequestWizard: React.FC<DocumentRequestWizardProps> = ({ in
       documentTitle: service.title,
       residentName: name.trim(),
       purok,
-      contactNumber: mobile.replace(/[\s-]/g, ''),
+      contactNumber: normalizeMobile(mobile),
       purpose: finalPurpose,
       fee,
       isFreeDueToExemption: fee === 0,

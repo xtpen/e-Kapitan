@@ -9,6 +9,9 @@ export interface UserProfile {
   email: string;
   avatar?: string;
   residentId?: string;
+  mobile?: string;
+  /** Real accounts only: staff verify a new resident before they can send requests. */
+  accountStatus?: 'pending' | 'verified' | 'rejected';
 }
 
 export type ResidentStatus = 'active' | 'archived' | 'deceased' | 'transferred';

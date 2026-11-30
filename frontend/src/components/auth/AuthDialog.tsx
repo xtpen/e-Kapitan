@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { isMobile } from '../../lib/phone';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ArrowLeft, Bell, Check, CheckCircle2, CircleAlert, ClipboardList, FileCheck2, ShieldCheck, X } from 'lucide-react';
@@ -6,6 +7,7 @@ import { Button, Checkbox, Expand, Field, FileUpload, Input, LogoMark, PasswordI
 import { TAGLINE } from '../../config/brand';
 import type { AuthScreen } from '../public/publicNav';
 import { LegalSheet } from '../legal/LegalSheet';
+import { useBarangay } from '../../context/BarangayContext';
 import type { LegalDocId } from '../legal/legalDocs';
 
 export type Role = 'citizen' | 'admin' | 'superadmin' | 'guest';
@@ -16,7 +18,6 @@ const EASE_OUT: [number, number, number, number] = [0.23, 1, 0.32, 1];
 const EASE_DRAWER: [number, number, number, number] = [0.32, 0.72, 0, 1];
 const EASE_IN: [number, number, number, number] = [0.4, 0, 1, 1];
 
-const isMobile = (v: string) => /^09\d{9}$/.test(v.replace(/[\s-]/g, ''));
 const isEmail = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
 
 const ErrorSummary: React.FC<{ show: boolean }> = ({ show }) => (
@@ -142,8 +143,9 @@ export interface AuthDialogProps {
  * Sign in / Sign up (docs/DESIGN.md). Tablets and desktop: a two-part dialog, navy brand side on
  * the left (what you get, or the sign-up steps with your progress), form on the right. Phones: a
  * bottom sheet with the form only. Sign up is two short steps, so the form never becomes a long
- * scroll. Prototype auth (no backend yet), any password works with the seed accounts:
- *   resident     maria@email.ph (or any other email / mobile number)
+ * scroll. With Supabase keys in frontend/.env.local it uses real accounts (email + password).
+ * Without them it runs the demo sign-in, where any password works:
+ *   resident     maria@email.ph (or any other email)
  *   admin        admin@ekapitan.local
  *   super admin  superadmin@ekapitan.local
  */
@@ -162,7 +164,7 @@ const LegalLink: React.FC<{ onOpen: () => void; children: React.ReactNode }> = (
   </button>
 );
 
-export const AuthDialog: React.FC<AuthDialogProps> = ({ screen, onScreenChange, onClose, onEnter, busy }) => {
+export const AuthDialog: React.FC<AuthDialogProps> = ({ screen, onScreenChange, onClose: close, onEnter, busy }) => {
   const phone = usePhoneLayout();
   const reduceMotion = useReducedMotion();
   const titleId = useId();
@@ -170,29 +172,47 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({ screen, onScreenChange, 
   const open = screen !== null;
   /** Direction of the last move (1 forward, -1 back), so content slides the way you went. */
   const [dir, setDir] = useState(1);
+  const { usingSupabase, signIn, signUp, sendResetLink, passwordRecovery, setNewPassword, cancelPasswordRecovery } = useBarangay();
+  /** Waiting for the server (real accounts only). */
+  const [pending, setPending] = useState(false);
+  const onClose = React.useCallback(() => {
+    if (passwordRecovery) {
+      cancelPasswordRecovery();
+      setLoginMode('login');
+    }
+    close();
+  }, [passwordRecovery, cancelPasswordRecovery, close]);
 
   /* ---------- Sign in ---------- */
-  const [loginMode, setLoginMode] = useState<'login' | 'forgot' | 'code'>('login');
+  /** forgot → (real accounts) sent, then the email link brings them back to newpw; (demo) code. */
+  const [loginMode, setLoginMode] = useState<'login' | 'forgot' | 'sent' | 'code' | 'newpw'>('login');
+  useEffect(() => {
+    if (passwordRecovery && screen === 'login') setLoginMode('newpw');
+  }, [passwordRecovery, screen]);
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [remember, setRemember] = useState(false);
   const [code, setCode] = useState('');
-  const [loginErrors, setLoginErrors] = useState<Partial<Record<'identifier' | 'password' | 'code', string>>>({});
+  const [newPassword, setNewPasswordValue] = useState('');
+  const [loginErrors, setLoginErrors] = useState<Partial<Record<'identifier' | 'password' | 'code' | 'newPassword', string>>>({});
 
   /* ---------- Sign up ---------- */
   const [regStep, setRegStep] = useState<1 | 2>(1);
   const [regName, setRegName] = useState('');
+  const [regEmail, setRegEmail] = useState('');
   const [regMobile, setRegMobile] = useState('');
   const [regAddress, setRegAddress] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regId, setRegId] = useState<File | null>(null);
-  const [regErrors, setRegErrors] = useState<Partial<Record<'name' | 'mobile' | 'address' | 'password' | 'id' | 'agree', string>>>({});
+  const [regErrors, setRegErrors] = useState<Partial<Record<'name' | 'email' | 'mobile' | 'address' | 'password' | 'id' | 'agree', string>>>({});
   const [regAgree, setRegAgree] = useState(false);
   // A legal document read on top of the form; Escape closes it first, not the whole dialog.
   const [legal, setLegal] = useState<LegalDocId | null>(null);
   const legalOpen = useRef(false);
   legalOpen.current = !!legal;
   const [registered, setRegistered] = useState<string | null>(null);
+  /** Supabase "Confirm email" is on: they must open the link in their inbox before signing in. */
+  const [needsEmailConfirm, setNeedsEmailConfirm] = useState(false);
 
   // While open: lock page scroll, close on Escape, and give focus back to the trigger afterwards.
   useEffect(() => {
@@ -228,45 +248,80 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({ screen, onScreenChange, 
     setLoginMode(m);
   };
 
-  const validIdentifier = (v: string) => isEmail(v) || isMobile(v);
-
-  const submitLogin = (e: React.FormEvent) => {
+  const submitLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     const errs: typeof loginErrors = {};
-    if (!identifier.trim()) errs.identifier = 'Enter your email or mobile number.';
-    else if (!validIdentifier(identifier)) errs.identifier = 'Enter a valid email, or a mobile number that starts with 09.';
+    if (!identifier.trim()) errs.identifier = 'Enter your email.';
+    else if (!isEmail(identifier)) errs.identifier = 'Enter a valid email, e.g. juan@email.com.';
     if (!password) errs.password = 'Enter your password.';
     setLoginErrors(errs);
     if (Object.keys(errs).length) return;
 
+    if (usingSupabase) {
+      // On success the app opens by itself (BarangayContext follows the sign-in).
+      setPending(true);
+      const error = await signIn(identifier, password, remember);
+      setPending(false);
+      if (error) setLoginErrors({ password: error });
+      return;
+    }
+    // Demo sign-in: the email picks the role.
     const id = identifier.toLowerCase();
     const role: Role = /super.?admin/.test(id) ? 'superadmin' : id.includes('admin') ? 'admin' : 'citizen';
     onEnter(role);
   };
 
-  const submitForgot = (e: React.FormEvent) => {
+  const submitForgot = async (e: React.FormEvent) => {
     e.preventDefault();
     if (loginMode === 'forgot') {
-      if (!validIdentifier(identifier)) {
-        setLoginErrors({ identifier: 'Enter the email or mobile number on your account.' });
+      if (!isEmail(identifier)) {
+        setLoginErrors({ identifier: 'Enter the email on your account.' });
         return;
       }
-      setMode('code', 1);
+      if (!usingSupabase) return setMode('code', 1); // demo: a pretend 6-digit code
+      setPending(true);
+      const error = await sendResetLink(identifier);
+      setPending(false);
+      if (error) return setLoginErrors({ identifier: error });
+      setMode('sent', 1);
       return;
     }
-    if (!/^\d{6}$/.test(code)) {
-      setLoginErrors({ code: 'Enter the 6-digit code we sent you.' });
+    if (loginMode === 'sent') return setMode('login', -1);
+    if (loginMode === 'code') {
+      if (!/^\d{6}$/.test(code)) {
+        setLoginErrors({ code: 'Enter the 6-digit code we sent you.' });
+        return;
+      }
+      return onEnter('citizen');
+    }
+    if (newPassword.length < 8) {
+      setLoginErrors({ newPassword: 'Use at least 8 characters.' });
       return;
     }
-    onEnter('citizen');
+    setPending(true);
+    const error = await setNewPassword(newPassword);
+    setPending(false);
+    if (error) setLoginErrors({ newPassword: error });
+  };
+
+  const [resent, setResent] = useState(false);
+  const resend = async () => {
+    setCode('');
+    if (!usingSupabase) return;
+    setPending(true);
+    const error = await sendResetLink(identifier);
+    setPending(false);
+    setResent(!error);
+    setLoginErrors(error ? { identifier: error } : {});
   };
 
   /** Step 1: who you are. Step 2: password and ID. Each step checks only its own fields. */
-  const submitRegister = (e: React.FormEvent) => {
+  const submitRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     const errs: typeof regErrors = {};
     if (regStep === 1) {
       if (regName.trim().split(/\s+/).length < 2) errs.name = 'Enter your first and last name.';
+      if (!isEmail(regEmail)) errs.email = 'Enter a valid email, e.g. juan@email.com. You sign in with it.';
       if (!isMobile(regMobile)) errs.mobile = 'Enter an 11-digit mobile number that starts with 09.';
       if (regAddress.trim().length < 5) errs.address = 'Enter your house number and street.';
       setRegErrors(errs);
@@ -282,14 +337,30 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({ screen, onScreenChange, 
     if (!regAgree) errs.agree = 'Agree to the terms and the privacy notice to continue.';
     setRegErrors(errs);
     if (Object.keys(errs).length) return;
+    if (usingSupabase) {
+      setPending(true);
+      const res = await signUp({ name: regName, email: regEmail, mobile: regMobile, address: regAddress, password: regPassword, idFile: regId });
+      setPending(false);
+      if (res.error) {
+        if (res.field === 'email') {
+          setDir(-1);
+          setRegStep(1);
+          setRegErrors({ email: res.error });
+        } else setRegErrors({ password: res.error });
+        return;
+      }
+      setNeedsEmailConfirm(!!res.needsEmailConfirm);
+    }
     setDir(1);
     setRegistered(regName.trim().split(/\s+/)[0]);
   };
 
   const resetRegistration = () => {
     setRegistered(null);
+    setNeedsEmailConfirm(false);
     setRegStep(1);
     setRegName('');
+    setRegEmail('');
     setRegMobile('');
     setRegAddress('');
     setRegPassword('');
@@ -305,7 +376,11 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({ screen, onScreenChange, 
         : 'Create your account'
       : loginMode === 'login'
         ? 'Welcome back'
-        : 'Reset your password';
+        : loginMode === 'newpw'
+          ? 'Choose a new password'
+          : loginMode === 'sent'
+            ? 'Check your email'
+            : 'Reset your password';
   const subtitle =
     screen === 'register'
       ? registered
@@ -314,8 +389,14 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({ screen, onScreenChange, 
       : loginMode === 'login'
         ? 'Sign in to request and track barangay services.'
         : loginMode === 'forgot'
-          ? 'We will send a 6-digit code to your email or mobile number.'
-          : `Enter the 6-digit code we sent to ${identifier}.`;
+          ? usingSupabase
+            ? 'We will email you a link to choose a new password.'
+            : 'We will send a 6-digit code to your email.'
+          : loginMode === 'sent'
+            ? `If ${identifier} has an account, a reset link is on its way.`
+            : loginMode === 'code'
+              ? `Enter the 6-digit code we sent to ${identifier}.`
+              : 'Use at least 8 characters. You will be signed in after saving.';
 
   // Brand side progress: 0, 1 while filling in, 2 once sent (staff verification is next).
   const brandStep = registered ? 2 : regStep - 1;
@@ -419,12 +500,13 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({ screen, onScreenChange, 
                 <motion.div key={viewKey} custom={dir} variants={swap} initial="initial" animate="animate" exit="exit" className="pb-7">
                   {/* Title */}
                   <div className={showTabs ? 'mt-7' : 'mt-2 pr-12'}>
-                    {screen === 'login' && loginMode !== 'login' && (
+                    {screen === 'login' && loginMode !== 'login' && loginMode !== 'newpw' && (
                       <button
                         type="button"
                         onClick={() => {
                           setCode('');
-                          setMode(loginMode === 'code' ? 'forgot' : 'login', -1);
+                          setResent(false);
+                          setMode(loginMode === 'code' || loginMode === 'sent' ? 'forgot' : 'login', -1);
                         }}
                         className="group -ml-1 mb-3 inline-flex items-center gap-1.5 min-h-10 px-1 text-meta font-semibold text-muted hover:text-navy-ink cursor-pointer transition-colors"
                       >
@@ -442,15 +524,16 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({ screen, onScreenChange, 
                   {screen === 'login' && loginMode === 'login' && (
                     <form noValidate onSubmit={submitLogin} role="tabpanel" className="mt-2">
                       <ErrorSummary show={Object.keys(loginErrors).length > 0} />
-                      <Field label="Email or mobile number" required error={loginErrors.identifier}>
+                      <Field label="Email" required error={loginErrors.identifier}>
                         {p => (
                           <Input
                             {...p}
+                            type="email"
                             autoComplete="username"
                             autoCapitalize="none"
                             autoCorrect="off"
                             inputMode="email"
-                            placeholder="e.g. juan@email.com or 0917 123 4567"
+                            placeholder="e.g. juan@email.com"
                             value={identifier}
                             onChange={e => setIdentifier(e.target.value)}
                           />
@@ -474,8 +557,8 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({ screen, onScreenChange, 
                           Forgot password?
                         </TextButton>
                       </div>
-                      <Button variant="brand" type="submit" fullWidth disabled={!!busy}>
-                        {busy && busy !== 'guest' ? 'Signing in…' : 'Sign in'}
+                      <Button variant="brand" type="submit" fullWidth disabled={!!busy || pending}>
+                        {pending || (busy && busy !== 'guest') ? 'Signing in…' : 'Sign in'}
                       </Button>
                     </form>
                   )}
@@ -485,16 +568,39 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({ screen, onScreenChange, 
                     <form noValidate onSubmit={submitForgot} className="mt-2">
                       <ErrorSummary show={Object.keys(loginErrors).length > 0} />
                       {loginMode === 'forgot' ? (
-                        <Field label="Email or mobile number" required error={loginErrors.identifier}>
+                        <Field label="Email" required error={loginErrors.identifier}>
                           {p => (
                             <Input
                               {...p}
+                              type="email"
+                              inputMode="email"
                               placeholder="The one on your account"
                               autoComplete="username"
                               autoCapitalize="none"
                               autoCorrect="off"
                               value={identifier}
                               onChange={e => setIdentifier(e.target.value)}
+                            />
+                          )}
+                        </Field>
+                      ) : loginMode === 'sent' ? (
+                        <ol className="mt-4 grid gap-3">
+                          {['Open the email “Reset your password” (check Spam too)', 'Tap “Reset password” in it, on this phone or computer', 'Choose a new password; you will be signed in'].map((s, i) => (
+                            <li key={s} className="flex items-center gap-3 text-meta text-ink">
+                              <span className="w-7 h-7 shrink-0 rounded-full grid place-items-center bg-navy-tint text-navy-ink text-label font-bold">{i + 1}</span>
+                              {s}
+                            </li>
+                          ))}
+                        </ol>
+                      ) : loginMode === 'newpw' ? (
+                        <Field label="New password" required error={loginErrors.newPassword} help="Mix letters and numbers to make it stronger.">
+                          {p => (
+                            <PasswordInput
+                              {...p}
+                              placeholder="At least 8 characters"
+                              autoComplete="new-password"
+                              value={newPassword}
+                              onChange={e => setNewPasswordValue(e.target.value)}
                             />
                           )}
                         </Field>
@@ -515,12 +621,28 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({ screen, onScreenChange, 
                           )}
                         </Field>
                       )}
-                      <Button variant="brand" type="submit" fullWidth className="mt-6" disabled={!!busy}>
-                        {loginMode === 'forgot' ? 'Send code' : 'Verify and sign in'}
+                      <Button variant="brand" type="submit" fullWidth className="mt-6" disabled={!!busy || pending}>
+                        {pending
+                          ? 'Please wait…'
+                          : loginMode === 'forgot'
+                            ? usingSupabase
+                              ? 'Send reset link'
+                              : 'Send code'
+                            : loginMode === 'sent'
+                              ? 'Back to sign in'
+                              : loginMode === 'newpw'
+                                ? 'Save and sign in'
+                                : 'Verify and sign in'}
                       </Button>
-                      {loginMode === 'code' && (
-                        <p className="mt-3 text-center text-meta text-muted">
-                          Didn’t get it? <TextButton onClick={() => setCode('')}>Send a new code</TextButton>
+                      {(loginMode === 'code' || loginMode === 'sent') && (
+                        <p className="mt-3 text-center text-meta text-muted" aria-live="polite">
+                          {resent ? (
+                            'Sent again. It can take a minute to arrive.'
+                          ) : (
+                            <>
+                              Didn’t get it? <TextButton onClick={resend} disabled={pending}>Send {loginMode === 'sent' ? 'it again' : 'a new code'}</TextButton>
+                            </>
+                          )}
                         </p>
                       )}
                     </form>
@@ -560,7 +682,22 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({ screen, onScreenChange, 
                               />
                             )}
                           </Field>
-                          <Field label="Mobile number" required error={regErrors.mobile} help="We send updates and your account approval by SMS.">
+                          <Field label="Email" required error={regErrors.email} help="You sign in with this email.">
+                            {p => (
+                              <Input
+                                {...p}
+                                type="email"
+                                inputMode="email"
+                                autoComplete="email"
+                                autoCapitalize="none"
+                                autoCorrect="off"
+                                placeholder="e.g. juan@email.com"
+                                value={regEmail}
+                                onChange={e => setRegEmail(e.target.value)}
+                              />
+                            )}
+                          </Field>
+                          <Field label="Mobile number" required error={regErrors.mobile} help="So staff can reach you about your account and requests.">
                             {p => (
                               <Input
                                 {...p}
@@ -641,8 +778,8 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({ screen, onScreenChange, 
                             >
                               Back
                             </Button>
-                            <Button variant="brand" type="submit">
-                              Create account
+                            <Button variant="brand" type="submit" disabled={pending}>
+                              {pending ? 'Creating account…' : 'Create account'}
                             </Button>
                           </div>
                         </>
@@ -656,12 +793,19 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({ screen, onScreenChange, 
                       <span className="w-14 h-14 rounded-full grid place-items-center bg-success-bg text-success-fg animate-pop" aria-hidden="true">
                         <CheckCircle2 className="w-7 h-7" strokeWidth={1.8} />
                       </span>
-                      <p className="mt-5">
-                        Staff will check your details and ID. We will text{' '}
-                        <b className="font-semibold whitespace-nowrap">{regMobile}</b> once your account is active.
-                      </p>
+                      {needsEmailConfirm ? (
+                        <p className="mt-5">
+                          First, open the link we sent to <b className="font-semibold [overflow-wrap:anywhere]">{regEmail}</b> to confirm your email.
+                          Then sign in. Staff will check your details and ID.
+                        </p>
+                      ) : (
+                        <p className="mt-5">
+                          You can sign in now with <b className="font-semibold [overflow-wrap:anywhere]">{regEmail || 'your email'}</b> and look around.
+                          Staff will check your details and ID, and you can send requests once your account is verified.
+                        </p>
+                      )}
                       <ol className="mt-6 grid gap-3 border-t border-hairline pt-5">
-                        {['Staff check your details and ID', 'You get a text when your account is active', 'Sign in and send your first request'].map(
+                        {['Staff check your details and ID', 'Your account is marked verified', 'Send your first request'].map(
                           (s, i) => (
                             <li key={s} className="flex items-center gap-3 text-meta text-ink">
                               <span className="w-7 h-7 shrink-0 rounded-full grid place-items-center bg-navy-tint text-navy-ink text-label font-bold">{i + 1}</span>

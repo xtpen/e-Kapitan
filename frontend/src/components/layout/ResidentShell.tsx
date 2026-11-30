@@ -273,7 +273,7 @@ export interface ResidentShellProps {
 }
 
 export const ResidentShell: React.FC<ResidentShellProps> = ({ guest = false, unreadCount = 0, readyCount = 0, children }) => {
-  const { signIn, signUp } = useGuest();
+  const { signIn, signUp, leave } = useGuest();
   const places = guest ? GUEST_PLACES : PLACES;
   const titleOf = (id: string) => (guest && GUEST_TITLE[id]) || TITLE[id];
   const { currentUser, activeTab, setActiveTab, setIsAuthenticated } = useBarangay();
@@ -379,7 +379,8 @@ export const ResidentShell: React.FC<ResidentShellProps> = ({ guest = false, unr
               className={`${isInner ? 'hidden lg:inline-flex' : 'inline-flex'} items-center gap-2.5 min-h-11 px-2 rounded-control cursor-pointer`}
             >
               <LogoMark size={32} />
-              <span className="font-display text-[1.25rem] font-bold text-navy-ink tracking-[-0.01em]">eKapitan</span>
+              {/* Guests have three buttons on the right; on narrow phones the name gives way to them. */}
+              <span className={`font-display text-[1.25rem] font-bold text-navy-ink tracking-[-0.01em] ${guest ? 'hidden min-[400px]:inline' : ''}`}>eKapitan</span>
             </button>
           </div>
 
@@ -416,18 +417,30 @@ export const ResidentShell: React.FC<ResidentShellProps> = ({ guest = false, unr
           </nav>
 
           {guest ? (
-            <div className="flex items-center gap-2 lg:w-[220px] lg:justify-end">
+            <div className="shrink-0 flex items-center gap-1 sm:gap-2 lg:min-w-[220px] lg:justify-end">
+              {/* Leave guest mode without going to Account: back to the welcome page. */}
+              <Tooltip label={t('Leave guest mode')} hint={t('Back to the welcome page')} side="bottom">
+                <button
+                  type="button"
+                  onClick={leave}
+                  aria-label={t('Leave guest mode')}
+                  className="w-11 h-11 shrink-0 grid place-items-center rounded-full text-muted hover:text-navy-ink hover:bg-surface-muted cursor-pointer
+                    transition-[background-color,color,scale] duration-150 active:scale-[0.92]"
+                >
+                  <LogOut className="w-5 h-5" aria-hidden="true" />
+                </button>
+              </Tooltip>
               <button
                 type="button"
                 onClick={signIn}
-                className="min-h-10 px-3.5 rounded-full font-semibold text-navy-ink hover:bg-surface-muted cursor-pointer transition-[background-color,scale] duration-150 active:scale-[0.96]"
+                className="shrink-0 whitespace-nowrap min-h-10 px-2.5 min-[400px]:px-3.5 rounded-full font-semibold text-navy-ink hover:bg-surface-muted cursor-pointer transition-[background-color,scale] duration-150 active:scale-[0.96]"
               >
                 {t('Sign in')}
               </button>
               <button
                 type="button"
                 onClick={signUp}
-                className="min-h-10 px-4 rounded-full bg-navy text-white font-semibold hover:bg-navy-deep cursor-pointer transition-[background-color,scale] duration-150 active:scale-[0.96]"
+                className="shrink-0 whitespace-nowrap min-h-10 px-3 min-[400px]:px-4 rounded-full bg-navy text-white font-semibold hover:bg-navy-deep cursor-pointer transition-[background-color,scale] duration-150 active:scale-[0.96]"
               >
                 {t('Sign up')}
               </button>
