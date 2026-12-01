@@ -17,6 +17,7 @@ import {
   Settings,
   ShieldCheck,
   TriangleAlert,
+  UserCheck,
   Users,
 } from 'lucide-react';
 import { OPEN_MENU, type NavGroup, type NavItem } from '../layout/AppShell';
@@ -55,6 +56,7 @@ export const adminNavGroups: NavGroup[] = [
     title: 'Records',
     items: [
       { id: 'admin_residents', label: 'Residents', icon: icon(Users), hint: "Everyone registered in the barangay" },
+      { id: 'admin_accounts', label: 'Accounts', icon: icon(UserCheck), hint: "Check new sign-ups against the resident records" },
       { id: 'admin_officials', label: 'Officials', icon: icon(Landmark), hint: "Who leads the barangay" },
     ],
   },
@@ -89,11 +91,20 @@ const youGroup: NavGroup = {
   ],
 };
 
-/** The admin sidebar for a role. Super admins also get Administration; `unread` badges Notifications. */
-export const adminNavFor = (role: string, unread = 0): NavGroup[] =>
+/**
+ * The admin sidebar for a role. Super admins also get Administration.
+ * `unread` badges Notifications; `accountsWaiting` badges Accounts.
+ */
+export const adminNavFor = (role: string, unread = 0, accountsWaiting = 0): NavGroup[] =>
   [...adminNavGroups, ...(role === 'superadmin' ? [superAdminGroup] : []), youGroup].map(g => ({
     ...g,
-    items: g.items.map(i => (i.id === 'admin_notifications' && unread ? { ...i, badge: unread } : i)),
+    items: g.items.map(i =>
+      i.id === 'admin_notifications' && unread
+        ? { ...i, badge: unread }
+        : i.id === 'admin_accounts' && accountsWaiting
+          ? { ...i, badge: accountsWaiting }
+          : i,
+    ),
   }));
 
 /** Mobile bottom nav from the admin mobile mockups: Overview · Requests · Calendar · More. */

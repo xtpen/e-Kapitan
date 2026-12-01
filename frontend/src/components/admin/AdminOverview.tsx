@@ -17,6 +17,7 @@ import {
 } from '../ui';
 import { BARANGAY } from '../../config/barangay';
 import { buildOverview } from './overviewInsights';
+import { useAccounts } from './accountsStore';
 
 
 interface AttentionItem {
@@ -35,7 +36,8 @@ const toTime = dateTimeValue;
  * where requests come from, what's waiting, and recent activity. Phones put what's waiting first.
  */
 export const AdminOverview: React.FC = () => {
-  const { documentRequests, incidents, printRequests, courtReservations, auditLogs, setActiveTab } = useBarangay();
+  const { documentRequests, incidents, printRequests, courtReservations, auditLogs, setActiveTab, currentUser } = useBarangay();
+  const { waiting: accountsWaiting } = useAccounts(currentUser.id);
 
   const now = new Date();
   const monthLabel = now.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
@@ -86,9 +88,17 @@ export const AdminOverview: React.FC = () => {
           tab: 'admin_court',
           sortKey: toTime(c.submittedAt),
         })),
+      ...accountsWaiting.map(a => ({
+        id: a.id,
+        reference: a.name || a.email,
+        what: 'New account',
+        status: { label: 'To check', tone: 'warning' as Tone },
+        tab: 'admin_accounts',
+        sortKey: Date.parse(a.createdAt),
+      })),
     ];
     return items.sort((a, b) => a.sortKey - b.sortKey);
-  }, [documentRequests, incidents, printRequests, courtReservations]);
+  }, [documentRequests, incidents, printRequests, courtReservations, accountsWaiting]);
 
   const chartData = [
     { label: 'Documents', value: documentRequests.length, onSelect: () => setActiveTab('admin_documents') },

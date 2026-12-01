@@ -24,6 +24,7 @@ import { GUEST_ALIAS, LOCKED_FOR_GUESTS } from './components/guest/access';
 import { ToastContainer } from './components/layout/ToastContainer';
 import { PageSkeleton, skeletonFor } from './components/layout/PageSkeleton';
 import { LandingPage } from './components/auth/LandingPage';
+import { LogoMark } from './components/ui/Logo';
 import { ResidentShell } from './components/layout/ResidentShell';
 import { GuidedTour } from './components/resident/GuidedTour';
 import { backMoveFor, isPlace, navMotion, peekBack, type NavMotion } from './components/layout/residentNav';
@@ -34,6 +35,7 @@ const EASE_IN: Bezier = [0.4, 0, 1, 1];
 const EASE_DRAWER: Bezier = [0.32, 0.72, 0, 1];
 import { useResidentActivity } from './components/resident/useResidentActivity';
 import { adminBottomNav, adminNavFor } from './components/admin/adminNav';
+import { useAccounts } from './components/admin/accountsStore';
 import { useAdminNotifications } from './components/admin/adminNotices';
 
 /*
@@ -82,6 +84,7 @@ const AdminComplaints = lazyNamed(() => import('./components/admin/AdminComplain
 const AdminPrintingRequests = lazyNamed(() => import('./components/admin/AdminPrintingRequests'), 'AdminPrintingRequests');
 const AdminCourtReservations = lazyNamed(() => import('./components/admin/AdminCourtReservations'), 'AdminCourtReservations');
 const AdminResidents = lazyNamed(() => import('./components/admin/AdminResidents'), 'AdminResidents');
+const AdminAccounts = lazyNamed(() => import('./components/admin/AdminAccounts'), 'AdminAccounts');
 const AdminPersonnel = lazyNamed(() => import('./components/admin/AdminPersonnel'), 'AdminPersonnel');
 const AdminServices = lazyNamed(() => import('./components/admin/AdminServices'), 'AdminServices');
 const AdminOfficials = lazyNamed(() => import('./components/admin/AdminOfficials'), 'AdminOfficials');
@@ -104,6 +107,7 @@ const MainAppContent: React.FC = () => {
     activeTab, 
     setActiveTab, 
     currentRole, 
+    currentUser,
     selectedDocumentForPrint, 
     setSelectedDocumentForPrint,
     addToast,
@@ -121,6 +125,8 @@ const MainAppContent: React.FC = () => {
   const reduceMotion = useReducedMotion();
   const { unreadCount: residentUnread, readyCount: residentReady } = useResidentActivity();
   const { unreadCount: adminUnread } = useAdminNotifications();
+  const staff = currentRole === 'admin' || currentRole === 'superadmin';
+  const { waiting: accountsWaiting } = useAccounts(currentUser.id, staff);
 
   // Old guest page names (bookmarks, older links) open the page that replaced them.
   useEffect(() => {
@@ -237,6 +243,8 @@ const MainAppContent: React.FC = () => {
         return <AdminCourtReservations />;
       case 'admin_residents':
         return <AdminResidents />;
+      case 'admin_accounts':
+        return <AdminAccounts />;
       case 'admin_personnel':
         // User accounts and permissions: super admins only.
         return currentRole === 'superadmin' ? <AdminPersonnel /> : <SuperAdminOnly />;
@@ -444,7 +452,7 @@ const MainAppContent: React.FC = () => {
       <>
         <ToastContainer />
         <AppShell
-          groups={adminNavFor(currentRole, adminUnread)}
+          groups={adminNavFor(currentRole, adminUnread, accountsWaiting.length)}
           bottomNav={adminBottomNav}
           notificationsTab="admin_notifications"
           unreadCount={adminUnread}
@@ -476,7 +484,19 @@ const MainAppContent: React.FC = () => {
 
 
 const MainAppWrapper: React.FC = () => {
-  const { isAuthenticated } = useBarangay();
+  const { isAuthenticated, restoringSession } = useBarangay();
+
+  // After a refresh, wait for the saved sign-in instead of flashing the welcome page.
+  if (restoringSession && !isAuthenticated) {
+    return (
+      <div className="min-h-screen bg-canvas grid place-items-center animate-fade" role="status" aria-live="polite">
+        <div className="flex flex-col items-center gap-3">
+          <LogoMark size={48} animate />
+          <p className="text-meta text-muted">Signing you in…</p>
+        </div>
+      </div>
+    );
+  }
 
   // Fade only: a transform here would turn every position:fixed bar inside into position:absolute.
   return (

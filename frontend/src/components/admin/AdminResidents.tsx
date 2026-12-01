@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { isMobile, normalizeMobile } from '../../lib/phone';
-import { AlertTriangle, Search, UserPlus } from 'lucide-react';
+import { AlertTriangle, Search, UserCheck, UserPlus } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import type { DuplicateRecordFlag, Resident, ResidentStatus } from '../../types';
 import {
@@ -21,6 +21,8 @@ import {
   AttentionPanel,
 } from '../ui';
 import { PUROKS } from '../../data/reference';
+import { useAccounts } from './accountsStore';
+import { ResidentAccountRow } from './ResidentAccountRow';
 
 type Group = 'all' | 'senior' | 'pwd' | 'voter' | 'head' | 'indigent';
 type Panel = 'detail' | 'edit' | 'add' | 'duplicates';
@@ -97,6 +99,8 @@ export const AdminResidents: React.FC = () => {
     updateResident,
     recordResidentAccess,
     resolveDuplicateFlag,
+    currentUser,
+    setActiveTab,
   } = useBarangay();
 
   const [query, setQuery] = useState('');
@@ -112,6 +116,7 @@ export const AdminResidents: React.FC = () => {
   const panelRef = useRef<HTMLDivElement>(null);
 
   const pendingFlags = duplicateFlags.filter(f => f.status === 'pending_review');
+  const { waiting: accountsWaiting } = useAccounts(currentUser.id);
   const byId = (id: string) => residents.find(r => r.id === id);
 
   const inGroupOf = (g: Group, r: Resident) =>
@@ -337,6 +342,8 @@ export const AdminResidents: React.FC = () => {
             </ul>
           )}
         </section>
+
+        <ResidentAccountRow resident={r} />
 
         <section className="mt-4">
           <h3 className="font-semibold text-ink">Document requests</h3>
@@ -599,6 +606,25 @@ export const AdminResidents: React.FC = () => {
           </Button>
         }
       />
+
+      {accountsWaiting.length > 0 && (
+        <div role="status" className="mb-4 flex flex-wrap items-center gap-3 rounded-card border border-info-bg bg-info-bg/60 px-4 py-3">
+          <UserCheck className="w-6 h-6 text-info-fg shrink-0" strokeWidth={1.8} aria-hidden="true" />
+          <p className="flex-1 min-w-[200px]">
+            <b className="font-semibold">
+              {accountsWaiting.length === 1 ? '1 new account is' : `${accountsWaiting.length} new accounts are`} waiting to be checked.
+            </b>{' '}
+            <span className="text-meta">Link each one to a resident record so they can request documents.</span>
+          </p>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setActiveTab('admin_accounts')}
+          >
+            Check now
+          </Button>
+        </div>
+      )}
 
       {pendingFlags.length > 0 && (
         <div role="status" className="mb-4 flex flex-wrap items-center gap-3 rounded-card border border-warning-bg bg-warning-bg/60 px-4 py-3">

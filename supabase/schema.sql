@@ -712,3 +712,36 @@ begin
 end $$;
 drop trigger if exists profiles_guard on public.profiles;
 create trigger profiles_guard before update on public.profiles for each row execute function public.profiles_guard();
+
+
+-- ---------------------------------------------------------------------
+-- 10. REVIEWING NEW ACCOUNTS (same as migrations/003_account_review.sql)
+-- ---------------------------------------------------------------------
+alter table public.profiles add column if not exists rejection_reason text;
+
+create sequence if not exists public.resident_seq;
+alter table public.residents alter column resident_number
+  set default 'SA-' || to_char(now(), 'YYYY') || '-' || lpad(nextval('public.resident_seq')::text, 4, '0');
+
+-- Verifying stamps the date and clears an old rejection reason.
+create or replace function public.profiles_guard() returns trigger
+language plpgsql as $$
+begin
+  if public.from_app() and not public.has_access('users')
+     and (new.role is distinct from old.role or new.role_title is distinct from old.role_title) then
+    raise exception 'Only a super administrator can change account roles.';
+  end if;
+  if new.verification_status is distinct from old.verification_status and new.verification_status = 'verified' then
+    new.verified_at := now();
+    new.rejection_reason := null;
+  end if;
+  return new;
+end $$;
+
+
+-- ---------------------------------------------------------------------
+-- 11. AUTOMATIC HOUSEHOLD NUMBERS (same as migrations/004_household_numbers.sql)
+-- ---------------------------------------------------------------------
+create sequence if not exists public.household_seq;
+alter table public.households alter column household_number
+  set default 'HH-' || to_char(now(), 'YYYY') || '-' || lpad(nextval('public.household_seq')::text, 4, '0');

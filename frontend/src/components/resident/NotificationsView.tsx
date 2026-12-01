@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bell, CircleDot, FileText, Printer, TriangleAlert } from 'lucide-react';
+import { Bell, CircleDot, FileText, Printer, TriangleAlert, UserCheck } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import { Button } from '../ui';
 import { useResidentActivity, type NotificationCategory, type ResidentNotification } from './useResidentActivity';
@@ -13,6 +13,7 @@ import { useLanguage, useT } from '../../i18n';
  */
 
 const KIND: Record<NotificationCategory, { icon: React.ReactNode; tone: IconTone }> = {
+  account: { icon: <UserCheck />, tone: 'green' },
   documents: { icon: <FileText />, tone: 'navy' },
   reports: { icon: <TriangleAlert />, tone: 'red' },
   printing: { icon: <Printer />, tone: 'green' },
@@ -37,7 +38,7 @@ export const NotificationsView: React.FC = () => {
       key={n.id}
       icon={<IconCircle tone={KIND[n.category].tone}>{KIND[n.category].icon}</IconCircle>}
       title={n.title}
-      sub={`${n.detail} · ${timeAgo(n.when, undefined, lang)}`}
+      sub={n.when ? `${n.detail} · ${timeAgo(n.when, undefined, lang)}` : n.detail}
       highlight={n.unread}
       chevron={false}
       trailing={n.unread ? <span aria-label={t('New')} className="w-2.5 h-2.5 rounded-full bg-navy-ink" /> : undefined}

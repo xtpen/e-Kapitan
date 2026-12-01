@@ -45,6 +45,13 @@ const enabled = Boolean(url && key) && import.meta.env.MODE !== 'test';
 export const supabase: SupabaseClient | null =
   enabled && url && key ? createClient(url, key, { auth: { storage: sessionStore, persistSession: true, autoRefreshToken: true } }) : null;
 
+/**
+ * A saved sign-in from an earlier visit exists, so the page should wait for Supabase to restore it
+ * instead of flashing the welcome page first.
+ */
+export const hasSavedSession = (): boolean =>
+  enabled && safe(() => [localStorage, sessionStorage].some(s => Object.keys(s).some(k => /^sb-.+-auth-token$/.test(k))), false);
+
 /** True when the app talks to the real database; false means demo data. */
 export const usingSupabase = supabase !== null;
 

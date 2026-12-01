@@ -22,7 +22,10 @@ export interface ActivityRow {
   isReadyToClaim: boolean;
 }
 
-export type NotificationCategory = 'documents' | 'reports' | 'printing' | 'court';
+export type NotificationCategory = 'account' | 'documents' | 'reports' | 'printing' | 'court';
+
+/** The "Your account is verified" notification. Reading it also clears the green card on Home. */
+export const ACCOUNT_VERIFIED_ID = 'n-account-verified';
 
 export interface ResidentNotification {
   /** Includes the status, so a new status shows up as a new (unread) notification. */
@@ -178,6 +181,23 @@ export const useResidentActivity = () => {
       else if (i.status === 'in_progress' || i.status === 'hearing_scheduled') add(i.id, i.status, 'reports', 'complaints', when, t('Action taken on your report.'), i.referenceNumber);
       else if (i.status === 'resolved') add(i.id, i.status, 'reports', 'complaints', when, t('Your report is fixed.'), i.title);
     });
+    // The account check: one notification when staff verify the account, or say why they couldn't.
+    if (currentUser.accountStatus === 'verified' && currentUser.verifiedAt) {
+      add('account', 'verified', 'account', 'services', currentUser.verifiedAt, t('Your account is verified.'), t('You can now request documents, book the court and use every service.'));
+    } else if (currentUser.accountStatus === 'rejected') {
+      // No date is kept for this; the reason itself makes it a new notification if it changes.
+      const id = `n-account-rejected-${(currentUser.rejectionReason ?? '').length}`;
+      notifications.push({
+        id,
+        title: t('We couldn’t verify your account.'),
+        detail: currentUser.rejectionReason || t('Please visit the barangay hall with a valid ID.'),
+        category: 'account',
+        tab: 'home',
+        when: '',
+        sortKey: Number.MAX_SAFE_INTEGER,
+        unread: !readNotificationIds.includes(id),
+      });
+    }
     notifications.sort((a, b) => b.sortKey - a.sortKey);
 
     return {
