@@ -157,4 +157,17 @@ export default {
   'The barangay is looking into it.': 'Tinitingnan na ito ng barangay.',
   'Action taken on your report.': 'May aksyon na sa report mo.',
   'Your report is fixed.': 'Naayos na ang report mo.',
+  // New account notice
+  'We’re checking your account': 'Tinitingnan pa namin ang account mo',
+  'We couldn’t verify your account': 'Hindi namin ma-verify ang account mo',
+  'Barangay staff will compare your ID with the resident records. Until then, you can report a problem, ask Kap and read announcements.':
+    'Ikukumpara ng staff ng barangay ang ID mo sa listahan ng mga residente. Habang hinihintay, pwede kang mag-report ng problema, magtanong kay Kap at magbasa ng mga anunsyo.',
+  'Please visit the barangay hall with a valid ID.': 'Pumunta po sa barangay hall na may dalang valid ID.',
+  'Your account is verified.': 'Verified na ang account mo.',
+  'You can now request documents, book the court and use every service.':
+    'Pwede ka nang mag-request ng dokumento, mag-book ng court at gamitin ang lahat ng serbisyo.',
+  'We couldn’t verify your account.': 'Hindi namin ma-verify ang account mo.',
+  'Your account is verified': 'Verified na ang account mo',
+  'You can now request documents and book the court.': 'Pwede ka nang mag-request ng dokumento at mag-book ng court.',
+  'Get a document': 'Kumuha ng dokumento',
 };

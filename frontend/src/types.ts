@@ -12,6 +12,10 @@ export interface UserProfile {
   mobile?: string;
   /** Real accounts only: staff verify a new resident before they can send requests. */
   accountStatus?: 'pending' | 'verified' | 'rejected';
+  /** Why staff couldn't verify the account (shown to the resident). */
+  rejectionReason?: string;
+  /** When staff verified the account. */
+  verifiedAt?: string;
 }
 
 export type ResidentStatus = 'active' | 'archived' | 'deceased' | 'transferred';

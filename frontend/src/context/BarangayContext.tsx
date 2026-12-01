@@ -1,7 +1,9 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { normalizeMobile } from '../lib/phone';
+import { loadPublicData, toService, toOfficial, toAnnouncement, toKnowledge, friendlyDbError } from '../lib/db/publicData';
+import { loadResidents, toResident } from '../lib/db/residents';
 import type { User } from '@supabase/supabase-js';
-import { supabase, usingSupabase, friendlyAuthError, setRememberMe, openedFromResetLink } from '../lib/supabase';
+import { supabase, usingSupabase, friendlyAuthError, setRememberMe, openedFromResetLink, hasSavedSession } from '../lib/supabase';
 import { savedTextSizeIsLarge } from './preferencesStorage';
 import { 
   UserRole, 
@@ -75,6 +77,8 @@ interface BarangayContextType {
   /** Password reset: email a link; opening it sets passwordRecovery, then saving the new password signs them in. */
   sendResetLink: (email: string) => Promise<string | null>;
   passwordRecovery: boolean;
+  /** A saved sign-in is being restored after a refresh: show a loading screen, not the welcome page. */
+  restoringSession: boolean;
   setNewPassword: (password: string) => Promise<string | null>;
   /** Leave the "Choose a new password" screen without saving (signs the reset session out). */
   cancelPasswordRecovery: () => void;
@@ -131,6 +135,8 @@ interface BarangayContextType {
   setIncidentInternalNote: (id: string, note: string) => void;
   
   registerResident: (data: Omit<Resident, 'id' | 'residentNumber' | 'registeredDate'>) => Resident;
+  /** Read the resident records again (e.g. after Accounts made a new one). */
+  reloadResidents: () => void;
   updateResident: (id: string, updates: Partial<Resident>) => void;
   addService: (data: Omit<ServiceItem, 'id'>) => ServiceItem;
   updateService: (id: string, updates: Partial<ServiceItem>) => void;
@@ -266,25 +272,27 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const sample = <T,>(rows: T[]): T[] => (sampleData ? rows : []);
 
   // Data states
-  const [services, setServices] = useState<ServiceItem[]>(INITIAL_SERVICES);
-  const [residents, setResidents] = useState<Resident[]>(INITIAL_RESIDENTS);
-  const [households] = useState<Household[]>(INITIAL_HOUSEHOLDS);
-  const [duplicateFlags, setDuplicateFlags] = useState<DuplicateRecordFlag[]>(INITIAL_DUPLICATE_FLAGS);
-  const [officials, setOfficials] = useState<Official[]>(INITIAL_OFFICIALS);
+  const [services, setServices] = useState<ServiceItem[]>(usingSupabase ? [] : INITIAL_SERVICES);
+  // Connected: loaded from Supabase after sign-in (staff see everyone, a resident only themselves).
+  const [residents, setResidents] = useState<Resident[]>(usingSupabase ? [] : INITIAL_RESIDENTS);
+  const [households, setHouseholds] = useState<Household[]>(usingSupabase ? [] : INITIAL_HOUSEHOLDS);
+  // Duplicate warnings have no table yet: connected, they are found when a resident is added and kept for this visit.
+  const [duplicateFlags, setDuplicateFlags] = useState<DuplicateRecordFlag[]>(usingSupabase ? [] : INITIAL_DUPLICATE_FLAGS);
+  const [officials, setOfficials] = useState<Official[]>(usingSupabase ? [] : INITIAL_OFFICIALS);
   const [documentRequests, setDocumentRequests] = useState<DocumentRequest[]>(() => sample(INITIAL_DOCUMENT_REQUESTS));
   const [queueTickets, setQueueTickets] = useState<QueueTicket[]>(() => sample(INITIAL_QUEUE));
   const [incidents, setIncidents] = useState<IncidentReport[]>(() => sample(INITIAL_INCIDENTS));
   const [appointments, setAppointments] = useState<Appointment[]>(() => sample(SAMPLE_APPOINTMENTS));
   const [printRequests, setPrintRequests] = useState<PrintRequest[]>(() => sample(INITIAL_PRINT_REQUESTS));
-  const [courtSlots] = useState<CourtSlot[]>(COURT_SLOTS);
+  const [courtSlots, setCourtSlots] = useState<CourtSlot[]>(usingSupabase ? [] : COURT_SLOTS);
   const [courtReservations, setCourtReservations] = useState<CourtReservation[]>(() => sample(INITIAL_COURT_RESERVATIONS));
-  const [courtClosures, setCourtClosures] = useState<CourtClosure[]>(INITIAL_COURT_CLOSURES);
+  const [courtClosures, setCourtClosures] = useState<CourtClosure[]>(usingSupabase ? [] : INITIAL_COURT_CLOSURES);
   const [personnel, setPersonnel] = useState<Personnel[]>(INITIAL_PERSONNEL);
   const [readNotificationIds, setReadNotificationIds] = useState<string[]>([]);
   const [smsUpdates, setSmsUpdates] = useState<boolean>(true);
-  const [announcements, setAnnouncements] = useState<Announcement[]>(() => sample(INITIAL_ANNOUNCEMENTS));
+  const [announcements, setAnnouncements] = useState<Announcement[]>(() => (usingSupabase ? [] : sample(INITIAL_ANNOUNCEMENTS)));
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>(INITIAL_AUDIT_LOGS);
-  const [knowledgeBase, setKnowledgeBase] = useState<KnowledgeBaseItem[]>(INITIAL_KNOWLEDGE_BASE);
+  const [knowledgeBase, setKnowledgeBase] = useState<KnowledgeBaseItem[]>(usingSupabase ? [] : INITIAL_KNOWLEDGE_BASE);
   const [priorityCriteria, setPriorityCriteria] = useState<PriorityCriteriaConfig[]>(INITIAL_PRIORITY_CRITERIA);
 
   // Certificate viewer
@@ -320,7 +328,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setAppointments(pick(SAMPLE_APPOINTMENTS));
     setPrintRequests(pick(INITIAL_PRINT_REQUESTS));
     setCourtReservations(pick(INITIAL_COURT_RESERVATIONS));
-    setAnnouncements(pick(INITIAL_ANNOUNCEMENTS));
+    if (!usingSupabase) setAnnouncements(pick(INITIAL_ANNOUNCEMENTS)); // real announcements stay
     setReadNotificationIds([]);
     addToast(on ? 'Sample data on' : 'Sample data off', on ? 'Showing made-up records.' : 'Showing an empty, new account.', 'info');
   };
@@ -359,7 +367,8 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const loadProfile = async (user: User): Promise<UserProfile> => {
     const { data } = await supabase!
       .from('profiles')
-      .select('full_name, email, role, role_title, resident_id, mobile, verification_status')
+      // All columns, so sign-in keeps working on a database that hasn't run the newest migration yet.
+      .select('*')
       .eq('id', user.id)
       .maybeSingle();
     return {
@@ -371,6 +380,8 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       residentId: data?.resident_id ?? undefined,
       mobile: data?.mobile ?? '',
       accountStatus: data?.verification_status ?? 'pending',
+      rejectionReason: data?.rejection_reason ?? undefined,
+      verifiedAt: data?.verified_at ?? undefined,
     };
   };
 
@@ -384,33 +395,112 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   // Restore the session on page load, and follow sign-in / sign-out events.
+  const [restoringSession, setRestoringSession] = useState(() => hasSavedSession() && !openedFromResetLink);
   useEffect(() => {
     if (!supabase) return;
     let active = true;
+    // Never leave someone on the loading screen: after 10 seconds, show the welcome page.
+    const giveUp = setTimeout(() => setRestoringSession(false), 10_000);
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_OUT') {
         signedInId.current = null;
         setIsAuthenticatedState(false);
+        setRestoringSession(false);
         return;
       }
       if (event === 'PASSWORD_RECOVERY') {
         holdAuth.current = true;
         setPasswordRecovery(true);
+        setRestoringSession(false);
         return;
       }
       if ((event === 'INITIAL_SESSION' || event === 'SIGNED_IN') && session && !holdAuth.current && signedInId.current !== session.user.id) {
         // Load the profile outside this callback; Supabase advises against awaiting its calls in here.
         setTimeout(async () => {
-          if (active && !holdAuth.current) enterAs(await loadProfile(session.user), event === 'SIGNED_IN');
+          try {
+            if (active && !holdAuth.current) enterAs(await loadProfile(session.user), event === 'SIGNED_IN');
+          } finally {
+            setRestoringSession(false);
+          }
         }, 0);
+        return;
       }
+      if (event === 'INITIAL_SESSION') setRestoringSession(false); // no saved session after all (expired)
     });
     return () => {
       active = false;
+      clearTimeout(giveUp);
       sub.subscription.unsubscribe();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /* ---------- Resident records from Supabase ---------- */
+  const [residentsVersion, setResidentsVersion] = useState(0);
+  const reloadResidents = () => setResidentsVersion((v) => v + 1);
+  useEffect(() => {
+    if (!supabase) return;
+    if (!isAuthenticated || currentRole === 'guest') {
+      setResidents([]);
+      setHouseholds([]);
+      return;
+    }
+    let cancelled = false;
+    loadResidents().then(
+      (d) => {
+        if (cancelled) return;
+        setResidents(d.residents);
+        setHouseholds(d.households);
+      },
+      () => {
+        if (!cancelled) addToast('Couldn’t load resident records', 'Check your internet connection, then refresh the page.', 'error');
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthenticated, currentUser.id, currentRole, residentsVersion]);
+
+  /* ---------- Public information from Supabase (services, officials, announcements, answers, court) ---------- */
+  // Reload when someone signs in or out: staff also see services hidden from residents.
+  useEffect(() => {
+    if (!supabase) return;
+    let cancelled = false;
+    loadPublicData()
+      .then((d) => {
+        if (cancelled) return;
+        setServices(d.services);
+        setOfficials(d.officials);
+        setAnnouncements(d.announcements);
+        setKnowledgeBase(d.knowledgeBase);
+        setCourtSlots(d.courtSlots);
+        setCourtClosures(d.courtClosures);
+      })
+      .catch(() => {
+        if (!cancelled) addToast('Couldn’t load barangay information', 'Check your internet connection, then refresh the page.', 'error');
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthenticated, currentUser.id]);
+
+  /**
+   * Save a change to Supabase. The screen updates right away; if saving fails, the change is
+   * undone and staff are told why. In demo mode there is nothing to save.
+   */
+  const persist = (what: string, run: () => PromiseLike<{ error: { message: string } | null }>, undo: () => void) => {
+    if (!supabase) return;
+    const fail = (message: string) => {
+      undo();
+      addToast(`${what} wasn’t saved`, friendlyDbError(message), 'error');
+    };
+    Promise.resolve(run()).then(
+      ({ error }) => error && fail(error.message),
+      (e: unknown) => fail(e instanceof Error ? e.message : String(e)),
+    );
+  };
 
   const signIn = async (email: string, password: string, remember: boolean) => {
     if (!supabase) return 'Sign-in is not connected.';
@@ -810,12 +900,15 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const registerResident = (data: Omit<Resident, 'id' | 'residentNumber' | 'registeredDate'>): Resident => {
-    const resNum = `B4A-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+    // Connected: the database gives the resident number (SA-YYYY-NNNN); it shows once saved.
+    const resNum = usingSupabase ? 'Saving…' : `B4A-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+    const newHousehold = usingSupabase && !households.some((h) => h.id === data.householdId);
+    if (newHousehold) data = { ...data, householdId: crypto.randomUUID(), isHouseholdHead: true };
     const newResident: Resident = {
       ...data,
-      id: 'res-' + Date.now(),
+      id: usingSupabase ? crypto.randomUUID() : 'res-' + Date.now(),
       residentNumber: resNum,
-      registeredDate: new Date().toISOString().split('T')[0]
+      registeredDate: new Date().toLocaleDateString('en-CA')
     };
 
     // Automated duplicate check simulation
@@ -851,14 +944,65 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
 
     setResidents((prev) => [newResident, ...prev]);
-    logAudit('Registered New Resident', 'Records', `Resident ${resNum}: ${newResident.firstName} ${newResident.lastName}`);
-    addToast('Resident added', `Resident number ${resNum}.`, 'success');
+    if (!supabase) {
+      logAudit('Registered New Resident', 'Records', `Resident ${resNum}: ${newResident.firstName} ${newResident.lastName}`);
+      addToast('Resident added', `Resident number ${resNum}.`, 'success');
+      return newResident;
+    }
+
+    // Household first (a resident points to it), then the resident, then the household's head.
+    if (newHousehold) {
+      setHouseholds((prev) => [
+        ...prev,
+        {
+          id: newResident.householdId,
+          householdNumber: 'Saving…',
+          headName: `${newResident.firstName} ${newResident.lastName}`,
+          headResidentId: newResident.id,
+          purok: newResident.purok,
+          address: newResident.address,
+          memberCount: 1,
+          monthlyIncomeBracket: '',
+          is4PsBeneficiary: false,
+        },
+      ]);
+    }
+    const save = async () => {
+      if (newHousehold) {
+        const { data: hh, error } = await supabase!
+          .from('households')
+          .insert({ id: newResident.householdId, purok: newResident.purok, address: newResident.address })
+          .select('household_number')
+          .single();
+        if (error) throw error;
+        setHouseholds((prev) => prev.map((h) => (h.id === newResident.householdId ? { ...h, householdNumber: hh.household_number } : h)));
+      }
+      const row = toResident(newResident);
+      delete row.resident_number;
+      const { data: saved, error } = await supabase!.from('residents').insert(row).select('resident_number').single();
+      if (error) throw error;
+      if (newHousehold) await supabase!.from('households').update({ head_resident_id: newResident.id }).eq('id', newResident.householdId);
+      return saved.resident_number as string;
+    };
+    save().then(
+      (number) => {
+        setResidents((prev) => prev.map((r) => (r.id === newResident.id ? { ...r, residentNumber: number } : r)));
+        logAudit('Registered New Resident', 'Records', `Resident ${number}: ${newResident.firstName} ${newResident.lastName}`);
+        addToast('Resident added', `Resident number ${number}.`, 'success');
+      },
+      (e: { message?: string }) => {
+        setResidents((prev) => prev.filter((r) => r.id !== newResident.id));
+        if (newHousehold) setHouseholds((prev) => prev.filter((h) => h.id !== newResident.householdId));
+        addToast('The resident wasn’t saved', friendlyDbError(e?.message ?? String(e)), 'error');
+      },
+    );
     return newResident;
   };
 
   const addService = (data: Omit<ServiceItem, 'id'>): ServiceItem => {
     const item: ServiceItem = { ...data, id: 'svc-' + Date.now() };
     setServices((prev) => [...prev, item]);
+    persist('The service', () => supabase!.from('services').insert(toService(item)), () => setServices((prev) => prev.filter((s) => s.id !== item.id)));
     logAudit('Added Service', 'Configuration', `${item.title} (fee ${item.fee}). By ${currentUser.name}`);
     addToast('Service added', `${item.title} ${item.availableOnline ? 'can now be requested online' : 'is saved but hidden from residents'}.`, 'success');
     return item;
@@ -867,6 +1011,9 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const updateService = (id: string, updates: Partial<ServiceItem>) => {
     const before = services.find((s) => s.id === id);
     setServices((prev) => prev.map((s) => (s.id === id ? { ...s, ...updates } : s)));
+    persist('The service', () => supabase!.from('services').update(toService(updates)).eq('id', id), () =>
+      setServices((prev) => prev.map((s) => (s.id === id && before ? before : s))),
+    );
     logAudit('Updated Service', 'Configuration', `${before?.title ?? id}: ${Object.keys(updates).join(', ')} changed. By ${currentUser.name}`);
     addToast('Service saved', `${before?.title ?? 'The service'} was updated.`, 'success');
   };
@@ -875,6 +1022,9 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const updateResident = (id: string, updates: Partial<Resident>) => {
     const r = residents.find((x) => x.id === id);
     setResidents((prev) => prev.map((x) => (x.id === id ? { ...x, ...updates } : x)));
+    persist('The resident record', () => supabase!.from('residents').update(toResident(updates)).eq('id', id), () =>
+      setResidents((prev) => prev.map((x) => (x.id === id && r ? r : x))),
+    );
     logAudit('Updated Resident Record', 'Records', `${r?.residentNumber ?? id} (${Object.keys(updates).join(', ')}). Staff: ${currentUser.name}`);
     addToast('Resident record saved', `${r ? `${r.firstName} ${r.lastName}` : 'The record'} was updated.`, 'success');
   };
@@ -919,15 +1069,20 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const addKnowledgeItem = (item: Omit<KnowledgeBaseItem, 'id' | 'lastUpdated'>) => {
     const newItem: KnowledgeBaseItem = {
       ...item,
-      id: 'kb-' + Date.now(),
+      id: crypto.randomUUID(),
       lastUpdated: new Date().toISOString().split('T')[0]
     };
     setKnowledgeBase((prev) => [newItem, ...prev]);
+    persist('The answer', () => supabase!.from('knowledge_base').insert(toKnowledge(newItem)), () => setKnowledgeBase((prev) => prev.filter((k) => k.id !== newItem.id)));
     logAudit('Added AI Knowledge Item', 'Configuration', `New FAQ added: "${item.question}"`);
     addToast('Knowledge Base Updated', 'AI Citizen Assistant will now incorporate this entry.', 'success');
   };
 
   const updateKnowledgeItem = (id: string, updates: Partial<KnowledgeBaseItem>) => {
+    const before = knowledgeBase.find((k) => k.id === id);
+    persist('The answer', () => supabase!.from('knowledge_base').update({ ...toKnowledge(updates), last_updated: new Date().toISOString() }).eq('id', id), () =>
+      setKnowledgeBase((prev) => prev.map((k) => (k.id === id && before ? before : k))),
+    );
     setKnowledgeBase((prev) =>
       prev.map((item) => (item.id === id ? { ...item, ...updates, lastUpdated: new Date().toISOString().split('T')[0] } : item))
     );
@@ -938,6 +1093,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const removeKnowledgeItem = (id: string) => {
     const item = knowledgeBase.find((k) => k.id === id);
     setKnowledgeBase((prev) => prev.filter((k) => k.id !== id));
+    persist('Removing the answer', () => supabase!.from('knowledge_base').delete().eq('id', id), () => item && setKnowledgeBase((prev) => [item, ...prev]));
     logAudit('Removed AI Knowledge Item', 'Configuration', `"${item?.question ?? id}" removed by ${currentUser.name}`);
     addToast('Answer removed', 'Ka-Barangay AI will no longer use it.', 'success');
   };
@@ -1014,7 +1170,9 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const closeCourtDate = (date: string, reason: string) => {
+    const beforeClosures = courtClosures;
     setCourtClosures((prev) => [...prev.filter((c) => c.date !== date), { date, reason }]);
+    persist('Closing the court', () => supabase!.from('court_closures').upsert({ date, reason }), () => setCourtClosures(beforeClosures));
     // Bookings on that day can't go ahead: cancel them and tell the residents why.
     const affected = courtReservations.filter((r) => r.date === date && (r.status === 'pending' || r.status === 'approved'));
     if (affected.length) {
@@ -1031,7 +1189,9 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const reopenCourtDate = (date: string) => {
+    const beforeClosures = courtClosures;
     setCourtClosures((prev) => prev.filter((c) => c.date !== date));
+    persist('Reopening the court', () => supabase!.from('court_closures').delete().eq('date', date), () => setCourtClosures(beforeClosures));
     logAudit('Reopened Court Date', 'Configuration', `Court reopened on ${date}. Staff: ${currentUser.name}`);
     addToast('Court reopened for that day', 'Residents can book it again.', 'success');
   };
@@ -1051,12 +1211,68 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     addToast('Staff account saved', `${before?.name ?? 'The account'} was updated.`, 'success');
   };
 
+  const readKey = `ekapitan:read:${currentUser.id}`;
   const markNotificationsRead = (ids: string[]) => {
-    setReadNotificationIds((prev) => Array.from(new Set([...prev, ...ids])));
+    setReadNotificationIds((prev) => {
+      const next = Array.from(new Set([...prev, ...ids]));
+      try {
+        localStorage.setItem(readKey, JSON.stringify(next.slice(-300)));
+      } catch {
+        /* private window or storage full: read marks last for this visit only */
+      }
+      return next;
+    });
   };
+  // Read marks are kept per person on this device, so old updates don't come back as new after a refresh.
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(readKey) ?? '[]');
+      setReadNotificationIds(Array.isArray(saved) ? saved : []);
+    } catch {
+      setReadNotificationIds([]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser.id]);
+
+  // A resident waiting for staff sees the result without signing in again: check when they come
+  // back to the app and every minute while it's open.
+  useEffect(() => {
+    if (!supabase || !isAuthenticated || currentRole !== 'citizen' || currentUser.accountStatus === 'verified') return;
+    const check = async () => {
+      if (document.visibilityState !== 'visible') return;
+      const { data } = await supabase!.from('profiles').select('*').eq('id', currentUser.id).maybeSingle();
+      if (!data || data.verification_status === currentUser.accountStatus) return;
+      setCurrentUser((u) => ({
+        ...u,
+        accountStatus: data.verification_status,
+        rejectionReason: data.rejection_reason ?? undefined,
+        verifiedAt: data.verified_at ?? undefined,
+        residentId: data.resident_id ?? undefined,
+      }));
+      if (data.verification_status === 'verified') {
+        addToast('Your account is verified', 'You can now use every service, including document requests.', 'success');
+        reloadResidents(); // their own resident record is now readable
+      } else if (data.verification_status === 'rejected') {
+        addToast('We couldn\u2019t verify your account', data.rejection_reason || 'Please visit the barangay hall with a valid ID.', 'warning');
+      }
+    };
+    const timer = setInterval(check, 60_000);
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('focus', check);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', check);
+      window.removeEventListener('focus', check);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthenticated, currentRole, currentUser.id, currentUser.accountStatus]);
 
   const updateResidentContact = (residentId: string, contact: { contactNumber: string; email?: string }) => {
+    const before = residents.find((r) => r.id === residentId);
     setResidents((prev) => prev.map((r) => (r.id === residentId ? { ...r, ...contact } : r)));
+    persist('Your contact details', () => supabase!.from('residents').update(toResident(contact)).eq('id', residentId), () =>
+      setResidents((prev) => prev.map((r) => (r.id === residentId && before ? before : r))),
+    );
     if (currentUser.residentId === residentId && contact.email) {
       setCurrentUser((u) => ({ ...u, email: contact.email ?? u.email }));
     }
@@ -1064,7 +1280,11 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const updateOfficial = (id: string, updates: Partial<Official>) => {
+    const before = officials.find((o) => o.id === id);
     setOfficials((prev) => prev.map((o) => (o.id === id ? { ...o, ...updates } : o)));
+    persist('The official', () => supabase!.from('officials').update(toOfficial(updates)).eq('id', id), () =>
+      setOfficials((prev) => prev.map((o) => (o.id === id && before ? before : o))),
+    );
     logAudit('Update Official', 'Records', `Updated official record for ID: ${id}`);
     addToast('Official Updated', 'The barangay official record has been updated successfully.', 'success');
   };
@@ -1072,9 +1292,10 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const addOfficial = (data: Omit<Official, 'id'>) => {
     const newOfficial: Official = {
       ...data,
-      id: `off-${Date.now()}`
+      id: crypto.randomUUID()
     };
     setOfficials((prev) => [...prev, newOfficial]);
+    persist('The official', () => supabase!.from('officials').insert(toOfficial(newOfficial)), () => setOfficials((prev) => prev.filter((o) => o.id !== newOfficial.id)));
     logAudit('Add Official', 'Records', `Added new official: ${data.name}`);
     addToast('Official Added', 'A new barangay official has been added to the directory.', 'success');
     return newOfficial;
@@ -1082,16 +1303,19 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const createAnnouncement = (data: Partial<Announcement>) => {
     const newAnnouncement: Announcement = {
-      id: 'ann-' + Date.now(),
+      id: crypto.randomUUID(),
       title: data.title || '',
       content: data.content || '',
       category: data.category as any || 'Advisory',
       targetPurok: data.targetPurok || 'All',
       isUrgent: !!data.isUrgent,
-      date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+      date: new Date().toLocaleDateString('en-CA'), // YYYY-MM-DD in the user's own time zone
       author: currentUser.name
     };
     setAnnouncements(prev => [newAnnouncement, ...prev]);
+    persist('The announcement', () => supabase!.from('announcements').insert(toAnnouncement(newAnnouncement)), () =>
+      setAnnouncements((prev) => prev.filter((a) => a.id !== newAnnouncement.id)),
+    );
     logAudit('Add Announcement', 'Configuration', `Created announcement: ${data.title}`);
     addToast('Announcement Posted', 'The advisory is now visible to the public.', 'success');
   };
@@ -1121,6 +1345,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         signUp,
         sendResetLink,
         passwordRecovery,
+        restoringSession,
         setNewPassword,
         cancelPasswordRecovery,
         activeTab,
@@ -1158,6 +1383,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         updateIncidentReportStatus,
         setIncidentInternalNote,
         registerResident,
+        reloadResidents,
         resolveDuplicateFlag,
         updateResident,
         addService,

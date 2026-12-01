@@ -35,7 +35,11 @@ export const OfficialsDirectory: React.FC = () => {
 
       {shown.length === 0 ? (
         <Card>
-          <p className="text-meta text-muted">No officials match “{searchQuery}”. Try another name or committee.</p>
+          <p className="text-meta text-muted">
+            {searchQuery.trim()
+              ? `No officials match “${searchQuery}”. Try another name or committee.`
+              : 'The barangay hasn’t listed its officials yet. Please check again soon.'}
+          </p>
         </Card>
       ) : (
         <ul className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-5">

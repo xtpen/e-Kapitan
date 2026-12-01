@@ -41,7 +41,7 @@ Open **http://localhost:5173**. The frontend forwards every `/api` request to th
 
 ### Ka-Barangay AI (optional)
 
-The AI assistant works without any setup: it answers from a built-in knowledge base. To get Gemini answers instead, create `backend/.env` from the example and add your key:
+Ask Kap works without any setup: it answers from the barangay's own services and the staff's Chatbot Knowledge answers (read from Supabase). To get Gemini answers instead, get a free key at [aistudio.google.com](https://aistudio.google.com) (**Get API key → Create API key**), then create `backend/.env` from the example and add it:
 
 ```bash
 cp backend/.env.example backend/.env    # on Windows PowerShell: Copy-Item backend/.env.example backend/.env
@@ -51,7 +51,14 @@ cp backend/.env.example backend/.env    # on Windows PowerShell: Copy-Item backe
 GEMINI_API_KEY="your-key-here"
 ```
 
-Restart the backend after changing `.env`. Never commit `.env`; it is already in `.gitignore`.
+Restart the backend after changing `.env`.
+
+**Keep the key secret:**
+- **Never commit or push it**, not even to a private repo. Bots scan GitHub for keys, and Google may disable a key it finds there. The file must be named exactly `.env`: git ignores that name, but not names like `geminiapi.env`.
+- **Each groupmate makes their own free key.** That way each person has their own usage limit. If you must share one, send it in a private message, not a group chat.
+- **When hosting,** put the key in the host's environment-variable settings, not in a file.
+
+If Gemini is busy, Kap tries the next model in `GEMINI_MODELS` (see `backend/server.ts`), then falls back to the staff answers.
 
 ## Demo sign-in
 
@@ -148,9 +155,9 @@ e-Kapitan/
 
 ## Known issues
 
-- **The AI knowledge base describes a different barangay.** The built-in text in `backend/server.ts` (used when there is no Gemini key, and given to Gemini as context) names "Barangay San Jose, Pasig City" and its hotlines. Replace it with Sto. Angel's real details.
+- **Ask Kap's demo answers still mention an old hotline, (02) 8642-1111.** Kap knows the document services, office hours, the staff's Chatbot Knowledge answers, and how to use the app's court booking, reporting, tracking, printing, hall visits and document check (`APP_GUIDES` in `backend/knowledge.ts`). Update those guides if the screens change.
 - **Some sample data still says "Barangay 4A"** (older mock records, verification codes `VER-B4A-…`, legacy screens).
-- **No real accounts or database.** Sign-in is simulated and nothing is saved between reloads. SMS notifications are not built.
+- **The database is only partly connected.** With the Supabase keys in `frontend/.env.local`, sign-in, sign-up, account checks, resident records and public information (services, officials, announcements, chatbot answers, court slots) use Supabase. Requests, reports and the other admin data are still demo data that resets on reload. Without the keys, the whole app runs on demo data. SMS notifications are not built.
 - **[`docs/presentation-guide.md`](docs/presentation-guide.md) describes the old "Role Switcher"**, which no longer exists. Use the demo sign-ins above instead.
 
 The full list of open questions is in [`docs/REDESIGN_NOTES.md`](docs/REDESIGN_NOTES.md).

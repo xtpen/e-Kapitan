@@ -1,14 +1,14 @@
 import React from 'react';
-import { ArrowRight, CircleDot, FileText, LayoutGrid, Megaphone, MessageCircle, PackageCheck, PenLine, TriangleAlert } from 'lucide-react';
+import { ArrowRight, CircleAlert, CircleCheck, CircleDot, FileText, Hourglass, LayoutGrid, Megaphone, MessageCircle, PackageCheck, PenLine, TriangleAlert, X } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
-import { useResidentActivity } from './useResidentActivity';
+import { ACCOUNT_VERIFIED_ID, useResidentActivity } from './useResidentActivity';
 import { CLAIM_HOURS, KindIcon, requestProgress } from './requestProgress';
 import { IconCircle, List, ListRow, Page, Section, SectionLink, type IconTone } from './kit';
 import { useLanguage, useT } from '../../i18n';
 
 /*
  * Home, calm and in order of importance:
- *   1. Greeting
+ *   1. Greeting (and, for a new account, whether staff have checked it yet)
  *   2. One highlight: something ready to pick up, something to fix, or a friendly start
  *   3. Four main actions (everything else is one tap away in Services)
  *   4. In progress (two at most)
@@ -33,7 +33,18 @@ const shortDate = (value: string, lang: 'en' | 'fil' = 'en') => {
 };
 
 export const ResidentDashboard: React.FC = () => {
-  const { currentUser, setActiveTab, announcements, documentRequests, incidents, printRequests, courtReservations, appointments } = useBarangay();
+  const {
+    currentUser,
+    setActiveTab,
+    announcements,
+    documentRequests,
+    incidents,
+    printRequests,
+    courtReservations,
+    appointments,
+    readNotificationIds,
+    markNotificationsRead,
+  } = useBarangay();
   const { rows } = useResidentActivity();
   const t = useT();
   const lang = useLanguage();
@@ -85,6 +96,65 @@ export const ResidentDashboard: React.FC = () => {
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start">
         <div className="grid grid-cols-1 gap-5 min-w-0">
+          {/* Just verified: shown until they tap it, close it, or read the matching notification. */}
+          {currentUser.accountStatus === 'verified' && currentUser.verifiedAt && !readNotificationIds.includes(ACCOUNT_VERIFIED_ID) && (
+            <div role="status" className="relative rounded-card bg-success-bg text-success-fg">
+              <button
+                type="button"
+                onClick={() => {
+                  markNotificationsRead([ACCOUNT_VERIFIED_ID]);
+                  setActiveTab('documents');
+                }}
+                className="group w-full rounded-card p-4 sm:p-5 pr-14 sm:pr-16 flex items-center gap-4 text-left cursor-pointer
+                  transition-[scale,box-shadow] duration-150 ease-out-strong active:scale-[0.99] hover:shadow-float"
+              >
+                <span aria-hidden="true" className="w-12 h-12 shrink-0 rounded-full grid place-items-center bg-surface/70 [&_svg]:w-6 [&_svg]:h-6 [&_svg]:stroke-[1.9]">
+                  <CircleCheck />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <b className="block text-[1.0625rem] font-semibold leading-snug">{t('Your account is verified')}</b>
+                  <span className="block text-meta mt-0.5">{t('You can now request documents and book the court.')}</span>
+                  <span className="inline-flex items-center gap-1 font-semibold text-meta mt-1.5">
+                    {t('Get a document')}
+                    <ArrowRight className="w-4 h-4 transition-transform duration-150 group-hover:translate-x-0.5" aria-hidden="true" />
+                  </span>
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => markNotificationsRead([ACCOUNT_VERIFIED_ID])}
+                aria-label={t('Close')}
+                className="absolute top-2 right-2 w-11 h-11 grid place-items-center rounded-full cursor-pointer hover:bg-surface/60"
+              >
+                <X className="w-5 h-5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          {/* New accounts: staff check the ID and link it to a resident record first. */}
+          {(currentUser.accountStatus === 'pending' || currentUser.accountStatus === 'rejected') && (
+            <div
+              role="status"
+              className={`rounded-card p-4 sm:p-5 flex items-start gap-4 ${
+                currentUser.accountStatus === 'pending' ? 'bg-info-bg text-info-fg' : 'bg-danger-bg text-danger-fg'
+              }`}
+            >
+              <span aria-hidden="true" className="w-12 h-12 shrink-0 rounded-full grid place-items-center bg-surface/70 [&_svg]:w-6 [&_svg]:h-6 [&_svg]:stroke-[1.9]">
+                {currentUser.accountStatus === 'pending' ? <Hourglass /> : <CircleAlert />}
+              </span>
+              <span className="min-w-0 flex-1">
+                <b className="block text-[1.0625rem] font-semibold leading-snug">
+                  {currentUser.accountStatus === 'pending' ? t('We’re checking your account') : t('We couldn’t verify your account')}
+                </b>
+                <span className="block text-meta mt-0.5">
+                  {currentUser.accountStatus === 'pending'
+                    ? t('Barangay staff will compare your ID with the resident records. Until then, you can report a problem, ask Kap and read announcements.')
+                    : currentUser.rejectionReason || t('Please visit the barangay hall with a valid ID.')}
+                </span>
+              </span>
+            </div>
+          )}
+
           {/* Highlight */}
           <button
             type="button"

@@ -66,6 +66,7 @@ const BY_TAB: Record<string, SkeletonKind> = {
   admin_printing: 'aPrinting',
   admin_court: 'aCourt',
   admin_residents: 'aResidents',
+  admin_accounts: 'aResidents',
   admin_officials: 'aOfficials',
   admin_announcements: 'aAnnouncements',
   admin_services: 'aServices',
