@@ -1,7 +1,10 @@
 import React, { useRef, useState } from 'react';
 import { isMobile, normalizeMobile } from '../../lib/phone';
-import { Check, Search, UserPlus, X } from 'lucide-react';
+import { Check, Copy, Search, UserPlus, X } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
+import { usingSupabase } from '../../lib/supabase';
+import { inviteLink, type AccountChoice } from '../../lib/db/personnel';
+import { AccountPicker } from './AccountPicker';
 import { ROLE_ACCESS } from '../../data/mockData';
 import type { AccessArea, Personnel, StaffRole } from '../../types';
 import {
@@ -88,7 +91,10 @@ const smooth = () =>
  * active super admin can't be removed or downgraded, so someone can always manage users.
  */
 export const AdminPersonnel: React.FC = () => {
-  const { personnel, addPersonnel, updatePersonnel } = useBarangay();
+  const { personnel, addPersonnel, updatePersonnel, linkPersonnelAccount, staffInvites, createStaffInvite, addToast } = useBarangay();
+  /** Connected, when adding: send an invite link, or pick an account they already have. */
+  const [signInWay, setSignInWay] = useState<'invite' | 'existing'>('invite');
+  const [picked, setPicked] = useState<AccountChoice | null>(null);
 
   const [filter, setFilter] = useState<Filter>('active');
   const [query, setQuery] = useState('');
@@ -124,6 +130,8 @@ export const AdminPersonnel: React.FC = () => {
 
   const startAdd = () => {
     setForm(blank);
+    setSignInWay('invite');
+    setPicked(null);
     setErrors({});
     setPanel('add');
     show();
@@ -139,10 +147,14 @@ export const AdminPersonnel: React.FC = () => {
     const e: Record<string, string> = {};
     if (form.name.trim().split(/\s+/).length < 2) e.name = 'Enter the first and last name.';
     if (!form.position.trim()) e.position = 'Enter their position, e.g. Records Clerk.';
-    if (!isEmail(form.email)) e.email = 'Enter a valid email. Sign-in details are sent there.';
-    else if (personnel.some(p => p.email.toLowerCase() === form.email.trim().toLowerCase() && p.id !== editing?.id))
+    const emailNeeded = !usingSupabase || (panel === 'add' && signInWay === 'existing');
+    if (panel === 'add' && usingSupabase && signInWay === 'existing' && !picked) e.email = 'Find and choose their account.';
+    else if ((emailNeeded || form.email.trim()) && !isEmail(form.email))
+      e.email = usingSupabase ? 'Enter the email they signed up with in the app.' : 'Enter a valid email. Sign-in details are sent there.';
+    else if (form.email.trim() && personnel.some(p => p.email.toLowerCase() === form.email.trim().toLowerCase() && p.id !== editing?.id))
       e.email = 'Another staff account already uses this email.';
-    if (!isMobile(form.mobile)) e.mobile = 'Enter an 11-digit number that starts with 09.';
+    // Connected, the mobile number is optional (an invite can be sent before you know it).
+    if ((!usingSupabase || form.mobile.trim()) && !isMobile(form.mobile)) e.mobile = 'Enter an 11-digit number that starts with 09.';
     if (form.access.length === 0) e.access = 'Tick at least one, or deactivate the account instead.';
     if (editing && isLastAdmin(editing) && (form.role !== 'super_admin' || !form.access.includes('users')))
       e.role = 'This is the only active super administrator. Make someone else a super administrator first.';
@@ -157,11 +169,11 @@ export const AdminPersonnel: React.FC = () => {
       role: form.role,
       access: form.access,
       email: form.email.trim(),
-      mobile: normalizeMobile(form.mobile),
+      mobile: form.mobile.trim() ? normalizeMobile(form.mobile) : '',
     };
     if (panel === 'add') {
       if (!validate()) return;
-      const created = addPersonnel({ ...data, status: 'active' });
+      const created = addPersonnel({ ...data, status: 'active' }, { invite: usingSupabase && signInWay === 'invite' });
       setFilter('active');
       setQuery('');
       setSelectedId(created.id);
@@ -220,8 +232,11 @@ export const AdminPersonnel: React.FC = () => {
 
       <dl className="mt-4 @container border-t border-line-soft">
         {[
-          ['Email', p.email],
-          ['Mobile', p.mobile],
+          ['Email', p.email || 'Added when they join'],
+          ...(usingSupabase
+            ? [['Sign-in', p.accountLinked ? 'Linked to their app account' : 'Not linked yet']]
+            : []),
+          ['Mobile', p.mobile || 'None'],
           ['Last active', p.lastActive ? formatShortDateTime(p.lastActive) : 'Not yet'],
           ['Added', new Date(`${p.addedOn}T00:00:00`).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })],
         ].map(([k, v]) => (
@@ -231,6 +246,57 @@ export const AdminPersonnel: React.FC = () => {
           </div>
         ))}
       </dl>
+
+      {usingSupabase && p.accountLinked === false && p.status !== 'deactivated' && (
+        <div className="mt-4 rounded-control border border-line px-4 py-3">
+          <p className="font-semibold">No app account yet</p>
+          {staffInvites[p.id] ? (
+            <>
+              <p className="text-meta text-muted mt-0.5">
+                Send {p.name.split(' ')[0]} this link (Messenger, SMS or email). It works once, until{' '}
+                {new Date(staffInvites[p.id].expiresAt).toLocaleDateString('en-US', { month: 'long', day: 'numeric' })}.
+              </p>
+              <div className="mt-2 flex gap-2">
+                <Input readOnly aria-label="Invite link" value={inviteLink(staffInvites[p.id].code)} onFocus={e => e.currentTarget.select()} />
+                <Button
+                  size="sm"
+                  icon={<Copy className="w-4 h-4" aria-hidden="true" />}
+                  onClick={() =>
+                    navigator.clipboard.writeText(inviteLink(staffInvites[p.id].code)).then(
+                      () => addToast('Link copied', 'Paste it in a message to them.', 'success'),
+                      () => addToast('Couldn’t copy', 'Select the link and copy it yourself.', 'warning'),
+                    )
+                  }
+                >
+                  Copy
+                </Button>
+              </div>
+              <button type="button" onClick={() => createStaffInvite(p.id)} className="mt-2 text-meta font-semibold text-primary-strong hover:underline underline-offset-4 min-h-11 cursor-pointer">
+                Make a new link (the old one stops working)
+              </button>
+            </>
+          ) : (
+            <>
+              <p className="text-meta text-muted mt-0.5">Send them an invite link: they choose a password and become staff. Links from earlier visits still work until they expire.</p>
+              <Button size="sm" className="mt-2.5" onClick={() => createStaffInvite(p.id)}>
+                Create invite link
+              </Button>
+            </>
+          )}
+          <details className="mt-3 text-meta">
+            <summary className="font-semibold cursor-pointer min-h-11 flex items-center">Or link an account they already have</summary>
+            <AccountPicker
+              label="Find their account"
+              onPick={a => updatePersonnel(p.id, { email: a.email, ...(p.mobile ? {} : { mobile: a.mobile }) })}
+            />
+            {p.email && (
+              <button type="button" onClick={() => linkPersonnelAccount(p.id)} className="mt-2 text-meta font-semibold text-primary-strong hover:underline underline-offset-4 min-h-11 cursor-pointer">
+                Check again for an account with {p.email}
+              </button>
+            )}
+          </details>
+        </div>
+      )}
 
       {p.status === 'deactivated' ? (
         <div className="grid gap-2.5 mt-4">
@@ -337,11 +403,67 @@ export const AdminPersonnel: React.FC = () => {
         </div>
         {errors.access && <p className="text-meta text-danger-fg">{errors.access}</p>}
       </fieldset>
+      {usingSupabase && panel === 'add' && (
+        <fieldset className="mt-4">
+          <legend className="font-semibold text-meta">How will they sign in?</legend>
+          <div className="grid sm:grid-cols-2 gap-2 mt-1.5">
+            {(
+              [
+                ['invite', 'Send an invite link', 'They open it, choose a password, and they’re in.'],
+                ['existing', 'They already have an account', 'Find it by their name or email.'],
+              ] as const
+            ).map(([id, title, hint]) => (
+              <label
+                key={id}
+                className={`rounded-control border-2 px-3 py-2.5 cursor-pointer ${signInWay === id ? 'border-navy-ink bg-navy-tint' : 'border-line hover:border-navy-ink'}`}
+              >
+                <input
+                  type="radio"
+                  name="sign-in-way"
+                  className="sr-only"
+                  checked={signInWay === id}
+                  onChange={() => {
+                    setSignInWay(id);
+                    setPicked(null);
+                    setForm(f => ({ ...f, email: '' }));
+                    setErrors(x => ({ ...x, email: '' }));
+                  }}
+                />
+                <span className="block font-semibold text-meta">{title}</span>
+                <span className="block text-caption text-muted">{hint}</span>
+              </label>
+            ))}
+          </div>
+          {signInWay === 'existing' &&
+            (picked ? (
+              <div className="mt-3 rounded-control bg-surface-muted px-3 py-2.5 flex items-center justify-between gap-3">
+                <span className="min-w-0 text-meta">
+                  <b className="block font-semibold [overflow-wrap:anywhere]">{picked.name}</b>
+                  <span className="text-muted [overflow-wrap:anywhere]">{picked.email}</span>
+                </span>
+                <Button size="sm" variant="secondary" onClick={() => setPicked(null)}>
+                  Change
+                </Button>
+              </div>
+            ) : (
+              <AccountPicker
+                onPick={a => {
+                  setPicked(a);
+                  setErrors(x => ({ ...x, email: '' }));
+                  setForm(f => ({ ...f, email: a.email, name: f.name.trim() ? f.name : a.name, mobile: f.mobile.trim() ? f.mobile : a.mobile }));
+                }}
+              />
+            ))}
+          {errors.email && <p className="text-meta text-danger-fg mt-1.5">{errors.email}</p>}
+        </fieldset>
+      )}
       <div className="grid sm:grid-cols-2 gap-x-4">
-        <Field label="Email" error={errors.email}>
-          {p => <Input {...p} type="email" value={form.email} onChange={e => setForm(f => ({ ...f, email: e.target.value }))} />}
-        </Field>
-        <Field label="Mobile number" error={errors.mobile}>
+        {!(usingSupabase && panel === 'add') && (
+          <Field label="Email" error={errors.email} optional={usingSupabase}>
+            {p => <Input {...p} type="email" value={form.email} onChange={e => setForm(f => ({ ...f, email: e.target.value }))} />}
+          </Field>
+        )}
+        <Field label="Mobile number" error={errors.mobile} optional={usingSupabase}>
           {p => <Input {...p} type="tel" inputMode="numeric" value={form.mobile} onChange={e => setForm(f => ({ ...f, mobile: e.target.value }))} />}
         </Field>
       </div>

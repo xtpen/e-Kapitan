@@ -134,6 +134,9 @@ export const loadPublicData = async (): Promise<PublicData> => {
 /** Plain words for database errors shown to staff. */
 export const friendlyDbError = (message: string): string => {
   const m = message.toLowerCase();
+  // Rules the database explains in its own words (supabase/migrations/007_staff_accounts.sql).
+  if (m.includes('at least one active super administrator')) return 'Keep at least one active super administrator. Make someone else one first.';
+  if (m.includes('duplicate key') && m.includes('profile_id')) return 'That app account already belongs to another staff member.';
   if (m.includes('row-level security') || m.includes('permission denied')) return 'Your account doesn’t have access to change this.';
   if (m.includes('duplicate key')) return 'That already exists.';
   if (m.includes('failed to fetch') || m.includes('network')) return 'Can’t reach the server. Check your internet connection.';
