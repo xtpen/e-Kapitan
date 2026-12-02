@@ -533,6 +533,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   /* ---------- Requests from Supabase (documents, reports, printing, court, hall visits) ---------- */
   const [requestsVersion, setRequestsVersion] = useState(0);
+  const [publicVersion, setPublicVersion] = useState(0);
   /** How many new requests are still being sent (uploads included). */
   const sendingRef = useRef(0);
   useEffect(() => {
@@ -550,7 +551,11 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     loadRequests(currentRole === 'admin' || currentRole === 'superadmin').then(
       (d) => {
         if (cancelled) return;
-        if (sendingRef.current > 0) return; // a new request is still on its way; the next refresh picks it up
+        if (sendingRef.current > 0) {
+          // Something is still being saved: try again shortly, so a live update isn't lost.
+          setTimeout(() => setRequestsVersion((v) => v + 1), 3000);
+          return;
+        }
         setDocumentRequests(d.documentRequests);
         setIncidents(d.incidents);
         setPrintRequests(d.printRequests);
@@ -673,7 +678,36 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAuthenticated, currentUser.id]);
+  }, [isAuthenticated, currentUser.id, publicVersion]);
+
+  /* ---------- Live updates (Supabase Realtime, migrations/010_realtime.sql) ---------- */
+  // The database tells the app when a table it may read changes; that part reloads about a second
+  // later (several changes at once become one reload). The 2-minute refresh above stays as a backup.
+  useEffect(() => {
+    if (!supabase || !isAuthenticated || currentRole === 'guest') return;
+    const db = supabase;
+    const timers: Record<string, ReturnType<typeof setTimeout>> = {};
+    const soon = (key: string, run: () => void) => {
+      clearTimeout(timers[key]);
+      timers[key] = setTimeout(run, 800);
+    };
+    const reloadRequests = () => soon('requests', () => setRequestsVersion((v) => v + 1));
+    const channel = db.channel(`live-${currentUser.id}`);
+    for (const table of ['document_requests', 'incident_reports', 'print_requests', 'court_reservations', 'appointments'])
+      channel.on('postgres_changes', { event: '*', schema: 'public', table }, reloadRequests);
+    channel.on('postgres_changes', { event: '*', schema: 'public', table: 'court_closures' }, () =>
+      soon('public', () => setPublicVersion((v) => v + 1)),
+    );
+    // Accounts: staff hear about sign-ups and checks (Admin → Accounts); a resident hears about their own.
+    channel.on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () =>
+      soon('profiles', () => window.dispatchEvent(new Event('ekapitan:profiles-changed'))),
+    );
+    channel.subscribe();
+    return () => {
+      Object.values(timers).forEach(clearTimeout);
+      void db.removeChannel(channel);
+    };
+  }, [isAuthenticated, currentRole, currentUser.id]);
 
   /**
    * Save a change to Supabase. The screen updates right away; if saving fails, the change is
@@ -1698,10 +1732,12 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const timer = setInterval(check, 60_000);
     document.addEventListener('visibilitychange', check);
     window.addEventListener('focus', check);
+    window.addEventListener('ekapitan:profiles-changed', check);
     return () => {
       clearInterval(timer);
       document.removeEventListener('visibilitychange', check);
       window.removeEventListener('focus', check);
+      window.removeEventListener('ekapitan:profiles-changed', check);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAuthenticated, currentRole, currentUser.id, currentUser.accountStatus]);

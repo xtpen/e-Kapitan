@@ -1032,3 +1032,23 @@ end $$;
 drop trigger if exists audit_logs_stamp on public.audit_logs;
 create trigger audit_logs_stamp before insert on public.audit_logs
   for each row execute function public.audit_logs_stamp();
+
+
+-- ---------------------------------------------------------------------
+-- 17. LIVE UPDATES (same as migrations/010_realtime.sql)
+-- ---------------------------------------------------------------------
+do $$
+declare t text;
+begin
+  if not exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    create publication supabase_realtime; -- Supabase already has it; this is for local copies
+  end if;
+  -- Not audit_logs: every staff action writes one, and live news of those would only cause reloads.
+  foreach t in array array['document_requests', 'incident_reports', 'print_requests', 'court_reservations',
+                           'court_closures', 'appointments', 'profiles']
+  loop
+    if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
+      execute format('alter publication supabase_realtime add table public.%I', t);
+    end if;
+  end loop;
+end $$;

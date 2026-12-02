@@ -124,6 +124,13 @@ export const useAccounts = (userId: string, enabled = true) => {
   useEffect(() => {
     if (enabled && usingSupabase && state.loadedFor !== userId) reloadAccounts(userId);
   }, [userId, enabled]);
+  // Live updates: someone signed up or an account was checked (BarangayContext listens to the database).
+  useEffect(() => {
+    if (!enabled || !usingSupabase) return;
+    const reload = () => reloadAccounts(userId);
+    window.addEventListener('ekapitan:profiles-changed', reload);
+    return () => window.removeEventListener('ekapitan:profiles-changed', reload);
+  }, [userId, enabled]);
   return {
     ...s,
     waiting: s.rows.filter(a => a.status === 'pending'),
