@@ -1005,3 +1005,30 @@ begin
   end if;
   return new;
 end $$;
+
+
+-- ---------------------------------------------------------------------
+-- 16. TRUSTWORTHY AUDIT LOG (same as migrations/009_audit_log.sql)
+-- ---------------------------------------------------------------------
+-- Runs as the signed-in person (not the owner), so from_app() is true and it reads only their own rows.
+create or replace function public.audit_logs_stamp() returns trigger
+language plpgsql set search_path = public as $$
+declare forwarded text;
+begin
+  if public.from_app() then
+    new.user_id := auth.uid();
+    new.timestamp := now();
+    select coalesce(nullif(x.name, ''), nullif(p.full_name, ''), p.email, 'Unknown'),
+           coalesce(nullif(p.role_title, ''), p.role, 'Staff')
+      into new.user_name, new.user_role
+      from profiles p left join personnel x on x.profile_id = p.id
+     where p.id = auth.uid();
+    -- Supabase passes the visitor's address in x-forwarded-for ("client, proxy, ...").
+    forwarded := current_setting('request.headers', true)::json ->> 'x-forwarded-for';
+    new.ip_address := nullif(trim(split_part(coalesce(forwarded, ''), ',', 1)), '');
+  end if;
+  return new;
+end $$;
+drop trigger if exists audit_logs_stamp on public.audit_logs;
+create trigger audit_logs_stamp before insert on public.audit_logs
+  for each row execute function public.audit_logs_stamp();
