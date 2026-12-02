@@ -21,6 +21,28 @@ import {
   Users,
 } from 'lucide-react';
 import { OPEN_MENU, type NavGroup, type NavItem } from '../layout/AppShell';
+import type { AccessArea } from '../../types';
+
+/** Which access area each admin page needs. Pages not listed (Overview, Notifications, your account) are for all staff. */
+const AREA_FOR: Record<string, AccessArea> = {
+  admin_documents: 'documents',
+  admin_appointments: 'documents',
+  admin_complaints: 'complaints',
+  admin_printing: 'printing',
+  admin_court: 'court',
+  admin_residents: 'residents',
+  admin_accounts: 'residents',
+  admin_officials: 'management',
+  admin_announcements: 'management',
+  admin_services: 'management',
+  admin_chatbot: 'management',
+  admin_reports: 'reports',
+  admin_audit: 'reports',
+  admin_personnel: 'users',
+};
+
+/** Can a staff member with these areas open this page? `null` areas means everything (super admin, demo). */
+export const canOpen = (tab: string, access: AccessArea[] | null) => !access || !AREA_FOR[tab] || access.includes(AREA_FOR[tab]);
 
 const icon = (Icon: React.ComponentType<{ strokeWidth?: number; 'aria-hidden'?: boolean }>) => (
   <Icon strokeWidth={1.8} aria-hidden={true} />
@@ -94,10 +116,14 @@ const youGroup: NavGroup = {
 
 /**
  * The admin sidebar for a role. Super admins also get Administration.
- * `unread` badges Notifications; `accountsWaiting` badges Accounts.
+ * `unread` badges Notifications; `accountsWaiting` badges Accounts. `access` hides pages the
+ * signed-in staff member can't open (connected only; null shows everything).
  */
-export const adminNavFor = (role: string, unread = 0, accountsWaiting = 0): NavGroup[] =>
-  [...adminNavGroups, ...(role === 'superadmin' ? [superAdminGroup] : []), youGroup].map(g => ({
+export const adminNavFor = (role: string, unread = 0, accountsWaiting = 0, access: AccessArea[] | null = null): NavGroup[] =>
+  [...adminNavGroups, ...(role === 'superadmin' || access?.includes('users') ? [superAdminGroup] : []), youGroup]
+    .map(g => ({ ...g, items: g.items.filter(i => canOpen(i.id, access)) }))
+    .filter(g => g.items.length > 0)
+    .map(g => ({
     ...g,
     items: g.items.map(i =>
       i.id === 'admin_notifications' && unread

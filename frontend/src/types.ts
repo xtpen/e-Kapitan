@@ -298,6 +298,8 @@ export interface Personnel {
   status: 'active' | 'on_leave' | 'deactivated';
   lastActive?: string; // date string
   addedOn: string; // YYYY-MM-DD
+  /** Connected only: whether an app account with this email is linked (it signs in as staff). */
+  accountLinked?: boolean;
 }
 
 export interface Announcement {

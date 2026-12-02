@@ -26,6 +26,9 @@ import { ToastContainer } from './components/layout/ToastContainer';
 import { PageSkeleton, skeletonFor } from './components/layout/PageSkeleton';
 import { LandingPage } from './components/auth/LandingPage';
 import { LogoMark } from './components/ui/Logo';
+import { StaffJoinPage } from './components/auth/StaffJoinPage';
+import { joinCodeFromAddress } from './lib/db/personnel';
+import { usingSupabase } from './lib/supabase';
 import { ResidentShell } from './components/layout/ResidentShell';
 import { GuidedTour } from './components/resident/GuidedTour';
 import { backMoveFor, isPlace, navMotion, peekBack, type NavMotion } from './components/layout/residentNav';
@@ -35,7 +38,7 @@ const EASE_OUT: Bezier = [0.23, 1, 0.32, 1];
 const EASE_IN: Bezier = [0.4, 0, 1, 1];
 const EASE_DRAWER: Bezier = [0.32, 0.72, 0, 1];
 import { useResidentActivity } from './components/resident/useResidentActivity';
-import { adminBottomNav, adminNavFor } from './components/admin/adminNav';
+import { adminBottomNav, adminNavFor, canOpen } from './components/admin/adminNav';
 import { useAccounts } from './components/admin/accountsStore';
 import { useAdminNotifications } from './components/admin/adminNotices';
 
@@ -110,6 +113,7 @@ const MainAppContent: React.FC = () => {
     setActiveTab, 
     currentRole, 
     currentUser,
+    myAccess,
     selectedDocumentForPrint, 
     setSelectedDocumentForPrint,
     addToast,
@@ -179,6 +183,8 @@ const MainAppContent: React.FC = () => {
       if (tab === 'account') return <GuestAccount />;
       if (LOCKED_FOR_GUESTS.has(tab)) return <LockedView tab={tab} />;
     }
+    // Staff only open the pages their access areas cover (the database refuses the rest anyway).
+    if (tab.startsWith('admin_') && !canOpen(tab, myAccess)) return <AdminOverview />;
     // Residents whose account staff haven't verified yet can't send requests in their name.
     if (accountNotReady && NEEDS_VERIFIED_ACCOUNT.has(tab)) return <AccountNotReady tab={tab} />;
     switch (tab) {
@@ -459,8 +465,8 @@ const MainAppContent: React.FC = () => {
       <>
         <ToastContainer />
         <AppShell
-          groups={adminNavFor(currentRole, adminUnread, accountsWaiting.length)}
-          bottomNav={adminBottomNav}
+          groups={adminNavFor(currentRole, adminUnread, accountsWaiting.length, myAccess)}
+          bottomNav={adminBottomNav.filter(i => canOpen(i.id, myAccess))}
           notificationsTab="admin_notifications"
           unreadCount={adminUnread}
           accountTab="admin_account"
@@ -492,6 +498,10 @@ const MainAppContent: React.FC = () => {
 
 const MainAppWrapper: React.FC = () => {
   const { isAuthenticated, restoringSession } = useBarangay();
+
+  // Opened from a staff invite link: that page handles signing up or in, then reloads the app.
+  const [joinCode] = useState(joinCodeFromAddress);
+  if (usingSupabase && joinCode) return <StaffJoinPage code={joinCode} />;
 
   // After a refresh, wait for the saved sign-in instead of flashing the welcome page.
   if (restoringSession && !isAuthenticated) {

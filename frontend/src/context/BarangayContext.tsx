@@ -4,6 +4,7 @@ import { loadPublicData, toService, toOfficial, toAnnouncement, toKnowledge, fri
 import { loadResidents, toResident } from '../lib/db/residents';
 import { loadRequests, toAppointmentInsert, toCourtInsert, toDocumentInsert, toPrintInsert, toReportRpc } from '../lib/db/requests';
 import { uploadFile } from '../lib/db/uploads';
+import { createInvite, loadMyAccess, loadPersonnel, toPersonnel, type StaffInvite } from '../lib/db/personnel';
 import type { User } from '@supabase/supabase-js';
 import { supabase, usingSupabase, friendlyAuthError, setRememberMe, openedFromResetLink, hasSavedSession } from '../lib/supabase';
 import { savedTextSizeIsLarge } from './preferencesStorage';
@@ -124,8 +125,17 @@ interface BarangayContextType {
   /** Active staff who have access to one area (e.g. only staff who handle documents). */
   staffFor: (area: AccessArea) => string[];
   personnel: Personnel[];
-  addPersonnel: (data: Omit<Personnel, 'id' | 'addedOn' | 'lastActive'>) => Personnel;
+  /** `options.invite`: make an invite link as soon as the staff row is saved (connected only). */
+  addPersonnel: (data: Omit<Personnel, 'id' | 'addedOn' | 'lastActive'>, options?: { invite?: boolean }) => Personnel;
+  /** Invite links made during this visit, by staff id. */
+  staffInvites: Record<string, StaffInvite>;
+  /** Make a new invite link for a staff member who has no account yet (replaces an unused one). */
+  createStaffInvite: (id: string) => Promise<StaffInvite | null>;
   updatePersonnel: (id: string, updates: Partial<Personnel>) => void;
+  /** Connected: link a staff row to the app account that has its email (after they sign up). */
+  linkPersonnelAccount: (id: string) => void;
+  /** Connected staff: the areas the signed-in staff member may open; null means all of them. */
+  myAccess: AccessArea[] | null;
   
   createQueueTicket: (data: Partial<QueueTicket>) => QueueTicket;
   callQueueTicket: (ticketId: string, counterNumber?: number) => void;
@@ -306,7 +316,10 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [courtSlots, setCourtSlots] = useState<CourtSlot[]>(usingSupabase ? [] : COURT_SLOTS);
   const [courtReservations, setCourtReservations] = useState<CourtReservation[]>(() => (usingSupabase ? [] : sample(INITIAL_COURT_RESERVATIONS)));
   const [courtClosures, setCourtClosures] = useState<CourtClosure[]>(usingSupabase ? [] : INITIAL_COURT_CLOSURES);
-  const [personnel, setPersonnel] = useState<Personnel[]>(INITIAL_PERSONNEL);
+  const [personnel, setPersonnel] = useState<Personnel[]>(usingSupabase ? [] : INITIAL_PERSONNEL);
+  /** Connected staff: the areas the signed-in staff member may open (null = everything / not loaded). */
+  const [myAccess, setMyAccess] = useState<AccessArea[] | null>(null);
+  const [staffInvites, setStaffInvites] = useState<Record<string, StaffInvite>>({});
   const [readNotificationIds, setReadNotificationIds] = useState<string[]>([]);
   const [smsUpdates, setSmsUpdates] = useState<boolean>(true);
   const [announcements, setAnnouncements] = useState<Announcement[]>(() => (usingSupabase ? [] : sample(INITIAL_ANNOUNCEMENTS)));
@@ -456,6 +469,33 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /* ---------- Staff (Admin → Users & permissions) ---------- */
+  const [personnelVersion, setPersonnelVersion] = useState(0);
+  useEffect(() => {
+    if (!supabase) return;
+    const staff = isAuthenticated && (currentRole === 'admin' || currentRole === 'superadmin');
+    if (!staff) {
+      setPersonnel([]);
+      setMyAccess(null);
+      return;
+    }
+    let cancelled = false;
+    Promise.all([loadPersonnel(currentRole === 'superadmin'), currentRole === 'superadmin' ? Promise.resolve(null) : loadMyAccess(currentUser.id)]).then(
+      ([list, access]) => {
+        if (cancelled) return;
+        setPersonnel(list);
+        setMyAccess(access);
+      },
+      () => {
+        if (!cancelled) addToast('Couldn’t load the staff list', 'Check your internet connection, then refresh the page.', 'error');
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthenticated, currentRole, currentUser.id, personnelVersion]);
 
   /* ---------- Resident records from Supabase ---------- */
   const [residentsVersion, setResidentsVersion] = useState(0);
@@ -1511,17 +1551,76 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     addToast('Court reopened for that day', 'Residents can book it again.', 'success');
   };
 
-  const addPersonnel = (data: Omit<Personnel, 'id' | 'addedOn' | 'lastActive'>): Personnel => {
-    const p: Personnel = { ...data, id: 'stf-' + Date.now(), addedOn: new Date().toISOString().slice(0, 10) };
+  const createStaffInvite = async (id: string): Promise<StaffInvite | null> => {
+    try {
+      const invite = await createInvite(id);
+      setStaffInvites((prev) => ({ ...prev, [id]: invite }));
+      return invite;
+    } catch (e) {
+      addToast('The invite link wasn’t made', e instanceof Error && /already has an account|deactivated/.test(e.message) ? e.message : friendlyDbError(e instanceof Error ? e.message : String(e)), 'error');
+      return null;
+    }
+  };
+
+  const addPersonnel = (data: Omit<Personnel, 'id' | 'addedOn' | 'lastActive'>, options?: { invite?: boolean }): Personnel => {
+    const p: Personnel = {
+      ...data,
+      id: usingSupabase ? crypto.randomUUID() : 'stf-' + Date.now(),
+      addedOn: new Date().toLocaleDateString('en-CA'),
+      ...(usingSupabase ? { accountLinked: false } : {}),
+    };
     setPersonnel((prev) => [p, ...prev]);
+    persist(
+      'The staff account',
+      async () => {
+        const result = await supabase!.from('personnel').insert(toPersonnel(p)).select('profile_id').single();
+        if (!result.error) {
+          setPersonnel((prev) => prev.map((x) => (x.id === p.id ? { ...x, accountLinked: Boolean(result.data?.profile_id) } : x)));
+          if (options?.invite && !result.data?.profile_id) await createStaffInvite(p.id);
+        }
+        return result;
+      },
+      () => setPersonnel((prev) => prev.filter((x) => x.id !== p.id)),
+    );
     logAudit('Added Staff Account', 'Security', `${p.name} (${p.position}), role ${p.role}, access: ${p.access.join(', ')}. By ${currentUser.name}`);
     addToast('Staff account added', `${p.name} can now be assigned work.`, 'success');
     return p;
   };
 
+  const linkPersonnelAccount = (id: string) => {
+    const p = personnel.find((x) => x.id === id);
+    if (!supabase || !p) return;
+    // Saving the email again makes the database look for an account with it.
+    supabase
+      .from('personnel')
+      .update({ email: p.email })
+      .eq('id', id)
+      .select('profile_id')
+      .single()
+      .then(({ data, error }) => {
+        if (error) return addToast('Couldn’t link the account', friendlyDbError(error.message), 'error');
+        const linked = Boolean(data?.profile_id);
+        setPersonnel((prev) => prev.map((x) => (x.id === id ? { ...x, accountLinked: linked } : x)));
+        addToast(
+          linked ? 'Account linked' : 'No account with that email yet',
+          linked ? `${p.name} can now sign in as staff.` : `Ask ${p.name} to sign up in the app with ${p.email}, then try again.`,
+          linked ? 'success' : 'warning',
+        );
+      });
+  };
+
   const updatePersonnel = (id: string, updates: Partial<Personnel>) => {
     const before = personnel.find((p) => p.id === id);
     setPersonnel((prev) => prev.map((p) => (p.id === id ? { ...p, ...updates } : p)));
+    persist(
+      'The staff account',
+      async () => {
+        const result = await supabase!.from('personnel').update(toPersonnel(updates)).eq('id', id).select('profile_id').single();
+        if (!result.error) setPersonnel((prev) => prev.map((x) => (x.id === id ? { ...x, accountLinked: Boolean(result.data?.profile_id) } : x)));
+        return result;
+      },
+      () => setPersonnel((prev) => prev.map((p) => (p.id === id && before ? before : p))),
+    );
     logAudit('Updated Staff Account', 'Security', `${before?.name ?? id}: ${Object.keys(updates).join(', ')} changed. By ${currentUser.name}`);
     addToast('Staff account saved', `${before?.name ?? 'The account'} was updated.`, 'success');
   };
@@ -1689,6 +1788,10 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         personnel,
         addPersonnel,
         updatePersonnel,
+        linkPersonnelAccount,
+        staffInvites,
+        createStaffInvite,
+        myAccess,
         createQueueTicket,
         callQueueTicket,
         callNextQueueTicket,
