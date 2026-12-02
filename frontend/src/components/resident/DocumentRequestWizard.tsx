@@ -67,7 +67,7 @@ const Row: React.FC<{ label: string; children: React.ReactNode }> = ({ label, ch
  * A few fields per step, a short summary before sending, then a simple confirmation.
  */
 export const DocumentRequestWizard: React.FC<DocumentRequestWizardProps> = ({ initialServiceId }) => {
-  const { services, currentUser, createDocumentRequest, setActiveTab } = useBarangay();
+  const { services, currentUser, createDocumentRequest, setActiveTab, documentRequests } = useBarangay();
   const t = useT();
   const service = services.find(s => s.id === initialServiceId);
 
@@ -204,7 +204,7 @@ export const DocumentRequestWizard: React.FC<DocumentRequestWizardProps> = ({ in
             </div>
           </div>
           <dl className="mt-3">
-            <Row label={t('Tracking number')}>{submitted.referenceNumber}</Row>
+            <Row label={t('Tracking number')}>{documentRequests.find(r => r.id === submitted.id)?.referenceNumber ?? submitted.referenceNumber}</Row>
             <Row label={t('Pick up on')}>{t('{date}, 1:00 PM to 4:00 PM', { date: formatPickUpDate(claimDate) })}</Row>
             <Row label={t('Bring')}>{fee > 0 ? t('Your ID and {fee}', { fee: formatPeso(fee) }) : t('Your ID')}</Row>
           </dl>

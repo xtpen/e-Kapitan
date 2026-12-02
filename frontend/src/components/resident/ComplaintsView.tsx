@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { isMobile, normalizeMobile } from '../../lib/phone';
 import {
   CheckCircle2,
@@ -90,6 +90,12 @@ export const ComplaintsView: React.FC = () => {
   const [consent, setConsent] = useState(false);
   const [errors, setErrors] = useState<Errors>({});
   const [justFiled, setJustFiled] = useState<IncidentReport | null>(null);
+  // The tracking number arrives from the database a moment after sending ("Saving…" until then).
+  const filedRef = justFiled ? (incidents.find(i => i.id === justFiled.id)?.referenceNumber ?? justFiled.referenceNumber) : '';
+  useEffect(() => {
+    if (isGuest && filedRef && filedRef !== 'Saving…') rememberTracked(filedRef);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filedRef]);
   const [myAnonymousIds, setMyAnonymousIds] = useState<string[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -133,7 +139,6 @@ export const ComplaintsView: React.FC = () => {
         : { isAnonymous: anonymous, reporterName: currentUser.name, reporterContact: currentUser.email }),
     });
     if (anonymous || isGuest) setMyAnonymousIds(ids => [created.id, ...ids]);
-    if (isGuest) rememberTracked(created.referenceNumber);
     setJustFiled(created);
     setOpenId(created.id);
     setLocation('');
@@ -234,7 +239,7 @@ export const ComplaintsView: React.FC = () => {
             </IconCircle>
             <p className="text-ink">
               <b className="font-semibold">{t('Report sent.')}</b> {t('Tracking number')}{' '}
-              <b className="font-semibold whitespace-nowrap">{justFiled.referenceNumber}</b>
+              <b className="font-semibold whitespace-nowrap">{filedRef}</b>
             </p>
           </div>
           {isGuest && (
@@ -244,7 +249,7 @@ export const ComplaintsView: React.FC = () => {
                 variant="secondary"
                 size="sm"
                 onClick={() => {
-                  setPendingReference(justFiled.referenceNumber);
+                  setPendingReference(filedRef);
                   setActiveTab('tracking');
                 }}
               >

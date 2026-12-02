@@ -22,7 +22,7 @@ export interface ActivityRow {
   isReadyToClaim: boolean;
 }
 
-export type NotificationCategory = 'account' | 'documents' | 'reports' | 'printing' | 'court';
+export type NotificationCategory = 'account' | 'documents' | 'reports' | 'printing' | 'court' | 'visits';
 
 /** The "Your account is verified" notification. Reading it also clears the green card on Home. */
 export const ACCOUNT_VERIFIED_ID = 'n-account-verified';
@@ -181,6 +181,23 @@ export const useResidentActivity = () => {
       else if (i.status === 'in_progress' || i.status === 'hearing_scheduled') add(i.id, i.status, 'reports', 'complaints', when, t('Action taken on your report.'), i.referenceNumber);
       else if (i.status === 'resolved') add(i.id, i.status, 'reports', 'complaints', when, t('Your report is fixed.'), i.title);
     });
+    // Hall visits are booked straight away, so the only news is staff cancelling one.
+    bookings.forEach(a => {
+      if (a.status !== 'cancelled') return;
+      const id = `n-${a.id}-cancelled`;
+      const day = new Date(`${a.date}T00:00:00`).toLocaleDateString(lang === 'fil' ? 'fil-PH' : 'en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+      notifications.push({
+        id,
+        title: t('Your hall visit was cancelled.'),
+        detail: t('{day}, {time}. Please book another time.', { day, time: a.timeSlot }),
+        category: 'visits',
+        tab: 'appointments',
+        when: '',
+        sortKey: Date.parse(a.date) || 0,
+        unread: !readNotificationIds.includes(id),
+      });
+    });
+
     // The account check: one notification when staff verify the account, or say why they couldn't.
     if (currentUser.accountStatus === 'verified' && currentUser.verifiedAt) {
       add('account', 'verified', 'account', 'services', currentUser.verifiedAt, t('Your account is verified.'), t('You can now request documents, book the court and use every service.'));

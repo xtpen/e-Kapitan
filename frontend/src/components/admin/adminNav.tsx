@@ -50,6 +50,7 @@ export const adminNavGroups: NavGroup[] = [
       { id: 'admin_complaints', label: 'Complaints', icon: icon(TriangleAlert), hint: "Problems residents reported" },
       { id: 'admin_printing', label: 'Printing', icon: icon(Printer), hint: "Files residents sent to print" },
       { id: 'admin_court', label: 'Court bookings', icon: icon(CircleDot), hint: "Approve bookings and close the court" },
+      { id: 'admin_appointments', label: 'Hall visits', icon: icon(CalendarDays), hint: "Who is coming to the hall, and when" },
     ],
   },
   {

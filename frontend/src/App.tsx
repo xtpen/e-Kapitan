@@ -21,6 +21,7 @@ import { PreferencesProvider } from './context/PreferencesContext';
 // Loaded at startup: data, login, the two shells and app chrome.
 import { AppShell } from './components/layout/AppShell';
 import { GUEST_ALIAS, LOCKED_FOR_GUESTS } from './components/guest/access';
+import { AccountNotReady, NEEDS_VERIFIED_ACCOUNT, useAccountNotReady } from './components/resident/AccountNotReady';
 import { ToastContainer } from './components/layout/ToastContainer';
 import { PageSkeleton, skeletonFor } from './components/layout/PageSkeleton';
 import { LandingPage } from './components/auth/LandingPage';
@@ -85,6 +86,7 @@ const AdminPrintingRequests = lazyNamed(() => import('./components/admin/AdminPr
 const AdminCourtReservations = lazyNamed(() => import('./components/admin/AdminCourtReservations'), 'AdminCourtReservations');
 const AdminResidents = lazyNamed(() => import('./components/admin/AdminResidents'), 'AdminResidents');
 const AdminAccounts = lazyNamed(() => import('./components/admin/AdminAccounts'), 'AdminAccounts');
+const AdminHallVisits = lazyNamed(() => import('./components/admin/AdminHallVisits'), 'AdminHallVisits');
 const AdminPersonnel = lazyNamed(() => import('./components/admin/AdminPersonnel'), 'AdminPersonnel');
 const AdminServices = lazyNamed(() => import('./components/admin/AdminServices'), 'AdminServices');
 const AdminOfficials = lazyNamed(() => import('./components/admin/AdminOfficials'), 'AdminOfficials');
@@ -126,6 +128,7 @@ const MainAppContent: React.FC = () => {
   const { unreadCount: residentUnread, readyCount: residentReady } = useResidentActivity();
   const { unreadCount: adminUnread } = useAdminNotifications();
   const staff = currentRole === 'admin' || currentRole === 'superadmin';
+  const accountNotReady = useAccountNotReady();
   const { waiting: accountsWaiting } = useAccounts(currentUser.id, staff);
 
   // Old guest page names (bookmarks, older links) open the page that replaced them.
@@ -176,6 +179,8 @@ const MainAppContent: React.FC = () => {
       if (tab === 'account') return <GuestAccount />;
       if (LOCKED_FOR_GUESTS.has(tab)) return <LockedView tab={tab} />;
     }
+    // Residents whose account staff haven't verified yet can't send requests in their name.
+    if (accountNotReady && NEEDS_VERIFIED_ACCOUNT.has(tab)) return <AccountNotReady tab={tab} />;
     switch (tab) {
       // Citizen Views
       case 'home':
@@ -245,6 +250,8 @@ const MainAppContent: React.FC = () => {
         return <AdminResidents />;
       case 'admin_accounts':
         return <AdminAccounts />;
+      case 'admin_appointments':
+        return <AdminHallVisits />;
       case 'admin_personnel':
         // User accounts and permissions: super admins only.
         return currentRole === 'superadmin' ? <AdminPersonnel /> : <SuperAdminOnly />;

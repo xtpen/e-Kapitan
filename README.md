@@ -157,7 +157,7 @@ e-Kapitan/
 
 - **Ask Kap's demo answers still mention an old hotline, (02) 8642-1111.** Kap knows the document services, office hours, the staff's Chatbot Knowledge answers, and how to use the app's court booking, reporting, tracking, printing, hall visits and document check (`APP_GUIDES` in `backend/knowledge.ts`). Update those guides if the screens change.
 - **Some sample data still says "Barangay 4A"** (older mock records, verification codes `VER-B4A-…`, legacy screens).
-- **The database is only partly connected.** With the Supabase keys in `frontend/.env.local`, sign-in, sign-up, account checks, resident records and public information (services, officials, announcements, chatbot answers, court slots) use Supabase. Requests, reports and the other admin data are still demo data that resets on reload. Without the keys, the whole app runs on demo data. SMS notifications are not built.
+- **The database is only partly connected.** With the Supabase keys in `frontend/.env.local`, sign-in, sign-up, account checks, resident records, requests (documents, reports, printing, court, hall visits) and public information use Supabase. File uploads for requests, personnel, the audit log and the queue are still demo data that resets on reload. Without the keys, the whole app runs on demo data. SMS notifications are not built.
 - **[`docs/presentation-guide.md`](docs/presentation-guide.md) describes the old "Role Switcher"**, which no longer exists. Use the demo sign-ins above instead.
 
 The full list of open questions is in [`docs/REDESIGN_NOTES.md`](docs/REDESIGN_NOTES.md).

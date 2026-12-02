@@ -148,7 +148,7 @@ export const PrintingView: React.FC = () => {
             </IconCircle>
             <p className="min-w-0">
               <b className="block font-semibold text-ink">{t("Sent! We'll let you know when it's ready.")}</b>
-              <span className="block text-meta text-muted">{t('Tracking number {ref}', { ref: justSent.referenceNumber })}</span>
+              <span className="block text-meta text-muted">{t('Tracking number {ref}', { ref: printRequests.find(p => p.id === justSent.id)?.referenceNumber ?? justSent.referenceNumber })}</span>
             </p>
           </div>
         </Section>

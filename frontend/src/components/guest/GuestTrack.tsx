@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { CircleHelp, ScanSearch, SearchX, TriangleAlert } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
-import type { CourtReservationStatus, PrintStatus, RequestStatus } from '../../types';
+import type { CourtReservationStatus, IncidentReport, PrintStatus, RequestStatus } from '../../types';
+import { usingSupabase } from '../../lib/supabase';
+import { trackReport } from '../../lib/db/requests';
 import { useT } from '../../i18n';
 import {
   Button,
@@ -75,6 +77,8 @@ export const GuestTrack: React.FC = () => {
   const [error, setError] = useState<string>();
   const [result, setResult] = useState<Found | null | undefined>(undefined);
   const [recent, setRecent] = useState<string[]>(readTracked);
+  // Reports looked up in the database (a guest's report from another visit), by tracking number.
+  const [remote, setRemote] = useState<Record<string, IncidentReport>>({});
 
   const lookup = (raw: string): Found | null => {
     const ref = raw.trim().toUpperCase();
@@ -97,7 +101,7 @@ export const GuestTrack: React.FC = () => {
       };
     }
 
-    const report = incidents.find(r => r.referenceNumber.toUpperCase() === ref);
+    const report = incidents.find(r => r.referenceNumber.toUpperCase() === ref) ?? remote[ref];
     if (report) {
       const last = report.statusHistory[report.statusHistory.length - 1];
       return {
@@ -147,8 +151,34 @@ export const GuestTrack: React.FC = () => {
     if (found) {
       rememberTracked(found.reference);
       setRecent(readTracked());
+      return;
+    }
+    // Not on this device: ask the database (problem reports only; the rest need the account that sent them).
+    const ref = raw.trim().toUpperCase();
+    if (usingSupabase && ref.startsWith('INC-')) {
+      trackReport(ref).then(r => {
+        if (!r) return;
+        setRemote(m => ({ ...m, [ref]: r }));
+        rememberTracked(ref);
+        setRecent(readTracked());
+      });
     }
   };
+
+  // A found report shows once the database answers.
+  useEffect(() => {
+    if (result === null && reference.trim() && remote[reference.trim().toUpperCase()]) setResult(lookup(reference));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [remote]);
+
+  // Earlier tracking numbers on this device: fetch the reports' latest status.
+  useEffect(() => {
+    if (!usingSupabase) return;
+    recent
+      .filter(r => r.startsWith('INC-') && !incidents.some(i => i.referenceNumber === r))
+      .forEach(r => trackReport(r).then(found => found && setRemote(m => ({ ...m, [r]: found }))));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Arriving from a just-sent report or the welcome page: look it up right away.
   useEffect(() => {

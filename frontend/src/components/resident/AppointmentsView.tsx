@@ -5,17 +5,9 @@ import { useLanguage, useT } from '../../i18n';
 import type { Appointment } from '../../types';
 import { Button, Calendar, StatusPill, appointmentStatus, formatPeso, toISODate, todayISO, type DayState } from '../ui';
 import { Choice, EmptyState, FormActions, IconCircle, List, ListRow, Page, PageTitle, Section } from './kit';
+import { TIME_SLOTS, slotLabel, slotStartHour } from './hallVisits';
 
 /** Visit windows at the hall. */
-const TIME_SLOTS = [
-  '08:30 AM - 09:30 AM',
-  '09:30 AM - 10:30 AM',
-  '10:30 AM - 11:30 AM',
-  '01:30 PM - 02:30 PM',
-  '02:30 PM - 03:30 PM',
-  '03:30 PM - 04:30 PM',
-];
-
 /** How far ahead residents can book a visit. */
 const BOOKING_WINDOW_DAYS = 60;
 
@@ -31,20 +23,6 @@ const shortDate = (iso: string, locale = 'en-US') =>
 const isWeekend = (iso: string) => {
   const day = parseISO(iso).getDay();
   return day === 0 || day === 6;
-};
-
-/** 24-hour start of "09:30 AM - 10:30 AM". */
-const slotStartHour = (slot: string) => {
-  const m = slot.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)/i);
-  if (!m) return 0;
-  return (Number(m[1]) % 12) + (m[3].toUpperCase() === 'PM' ? 12 : 0) + Number(m[2]) / 60;
-};
-/** "09:30 AM - 10:30 AM" → "9:30 to 10:30 AM"; "11:30 AM - 12:30 PM" keeps both periods. */
-const slotLabel = (slot: string, toWord = 'to') => {
-  const [from, to] = slot.split(' - ').map(t => t.replace(/^0/, ''));
-  if (!to) return slot;
-  const [fromTime, fromPeriod] = from.split(' ');
-  return to.endsWith(fromPeriod) ? `${fromTime} ${toWord} ${to}` : `${from} ${toWord} ${to}`;
 };
 
 type Errors = Partial<Record<'date' | 'slot', string>>;
@@ -283,7 +261,7 @@ export const AppointmentsView: React.FC = () => {
             </IconCircle>
             <p className="text-ink">
               <b className="font-semibold">{t("You're booked.")}</b> {longDate(justBooked.date, locale)}, {slotText(justBooked.timeSlot)}.{' '}
-              {t('Show tracking number')} <b className="font-semibold whitespace-nowrap">{justBooked.referenceNumber}</b> {t('at the hall.')}
+              {t('Show tracking number')} <b className="font-semibold whitespace-nowrap">{appointments.find(a => a.id === justBooked.id)?.referenceNumber ?? justBooked.referenceNumber}</b> {t('at the hall.')}
             </p>
           </div>
         </Section>

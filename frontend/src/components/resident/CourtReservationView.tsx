@@ -208,7 +208,7 @@ export const CourtReservationView: React.FC = () => {
             </IconCircle>
             <p className="text-ink">
               <b className="font-semibold">{t('Request sent.')}</b> {t('Tracking number')}{' '}
-              <b className="font-semibold whitespace-nowrap">{justSent.referenceNumber}</b>. {t("We'll tell you when it's approved.")}
+              <b className="font-semibold whitespace-nowrap">{courtReservations.find(r => r.id === justSent.id)?.referenceNumber ?? justSent.referenceNumber}</b>. {t("We'll tell you when it's approved.")}
             </p>
           </div>
         </Section>

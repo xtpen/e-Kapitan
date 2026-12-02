@@ -32,6 +32,7 @@ vi.mock('../../context/BarangayContext', () => ({
 }));
 
 const { ResidentDashboard } = await import('./ResidentDashboard');
+const { AccountNotReady } = await import('./AccountNotReady');
 const { PreferencesProvider } = await import('../../context/PreferencesContext');
 
 const show = (user: Partial<UserProfile>) => {
@@ -79,5 +80,29 @@ describe('Home: account notices', () => {
     state.readNotificationIds = ['n-account-verified'];
     show({ accountStatus: 'verified', verifiedAt: '2026-12-02T08:00:00Z' });
     expect(screen.queryByText('Your account is verified')).not.toBeInTheDocument();
+  });
+});
+
+describe('Request pages before the account is verified', () => {
+  const showPage = (user: Partial<UserProfile>, tab: string) => {
+    state.currentUser = { ...state.currentUser, ...user };
+    return render(
+      <PreferencesProvider>
+        <AccountNotReady tab={tab} />
+      </PreferencesProvider>,
+    );
+  };
+
+  it('a waiting account is told the page opens once staff check it', () => {
+    showPage({ accountStatus: 'pending', rejectionReason: undefined }, 'court');
+    expect(screen.getByRole('heading', { name: 'Almost there' })).toBeInTheDocument();
+    expect(screen.getByText(/Booking the court opens once barangay staff have checked your account/)).toBeInTheDocument();
+  });
+
+  it('a turned-down account sees the reason, and can still report a problem', async () => {
+    showPage({ accountStatus: 'rejected', rejectionReason: 'The ID photo is blurry.' }, 'request_wizard');
+    expect(screen.getByText('The ID photo is blurry.')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /report a problem/i }));
+    expect(state.setActiveTab).toHaveBeenCalledWith('complaints');
   });
 });
