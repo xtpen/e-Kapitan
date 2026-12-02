@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useRef } from 'r
 import { normalizeMobile } from '../lib/phone';
 import { loadPublicData, toService, toOfficial, toAnnouncement, toKnowledge, friendlyDbError } from '../lib/db/publicData';
 import { loadResidents, toResident } from '../lib/db/residents';
+import { loadRequests, toAppointmentInsert, toCourtInsert, toDocumentInsert, toPrintInsert, toReportRpc } from '../lib/db/requests';
 import type { User } from '@supabase/supabase-js';
 import { supabase, usingSupabase, friendlyAuthError, setRememberMe, openedFromResetLink, hasSavedSession } from '../lib/supabase';
 import { savedTextSizeIsLarge } from './preferencesStorage';
@@ -149,6 +150,8 @@ interface BarangayContextType {
   removeKnowledgeItem: (id: string) => void;
   
   bookAppointment: (data: Omit<Appointment, 'id' | 'referenceNumber'>) => Appointment;
+  /** Staff (Admin → Hall visits): mark a visit done, or cancel it. */
+  updateAppointmentStatus: (id: string, status: Appointment['status']) => void;
 
   // Printing
   printRequests: PrintRequest[];
@@ -244,7 +247,21 @@ const savedSampleData = () => {
   }
 };
 
+/** The n-th weekday from today (0 = today if it's a weekday), as YYYY-MM-DD. Keeps the demo visits upcoming. */
+const weekdayFromToday = (n: number) => {
+  const d = new Date();
+  let left = n;
+  while (d.getDay() === 0 || d.getDay() === 6 || left > 0) {
+    if (d.getDay() !== 0 && d.getDay() !== 6) left -= 1;
+    d.setDate(d.getDate() + 1);
+  }
+  return d.toLocaleDateString('en-CA');
+};
+
 const SAMPLE_APPOINTMENTS: Appointment[] = [
+  { id: 'apt-002', residentName: 'Maria Corazon Santos', residentId: 'res-001', contactNumber: '0917-555-0123', serviceTitle: 'Barangay Clearance', date: weekdayFromToday(0), timeSlot: '08:30 AM - 09:30 AM', status: 'confirmed', referenceNumber: 'APT-2026-0051' },
+  { id: 'apt-003', residentName: 'Juan Paolo Mendoza', residentId: 'res-004', contactNumber: '0920-111-2233', serviceTitle: 'Certificate of Indigency', date: weekdayFromToday(0), timeSlot: '10:30 AM - 11:30 AM', status: 'confirmed', referenceNumber: 'APT-2026-0052' },
+  { id: 'apt-004', residentName: 'Theresa Bernardo Lim', residentId: 'res-005', contactNumber: '0918-333-4455', serviceTitle: 'Lupon / Barangay mediation desk', date: weekdayFromToday(1), timeSlot: '01:30 PM - 02:30 PM', status: 'confirmed', referenceNumber: 'APT-2026-0053' },
   {
     id: 'apt-001',
     residentName: 'Eduardo Villanueva Reyes Sr.',
@@ -279,13 +296,13 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   // Duplicate warnings have no table yet: connected, they are found when a resident is added and kept for this visit.
   const [duplicateFlags, setDuplicateFlags] = useState<DuplicateRecordFlag[]>(usingSupabase ? [] : INITIAL_DUPLICATE_FLAGS);
   const [officials, setOfficials] = useState<Official[]>(usingSupabase ? [] : INITIAL_OFFICIALS);
-  const [documentRequests, setDocumentRequests] = useState<DocumentRequest[]>(() => sample(INITIAL_DOCUMENT_REQUESTS));
+  const [documentRequests, setDocumentRequests] = useState<DocumentRequest[]>(() => (usingSupabase ? [] : sample(INITIAL_DOCUMENT_REQUESTS)));
   const [queueTickets, setQueueTickets] = useState<QueueTicket[]>(() => sample(INITIAL_QUEUE));
-  const [incidents, setIncidents] = useState<IncidentReport[]>(() => sample(INITIAL_INCIDENTS));
-  const [appointments, setAppointments] = useState<Appointment[]>(() => sample(SAMPLE_APPOINTMENTS));
-  const [printRequests, setPrintRequests] = useState<PrintRequest[]>(() => sample(INITIAL_PRINT_REQUESTS));
+  const [incidents, setIncidents] = useState<IncidentReport[]>(() => (usingSupabase ? [] : sample(INITIAL_INCIDENTS)));
+  const [appointments, setAppointments] = useState<Appointment[]>(() => (usingSupabase ? [] : sample(SAMPLE_APPOINTMENTS)));
+  const [printRequests, setPrintRequests] = useState<PrintRequest[]>(() => (usingSupabase ? [] : sample(INITIAL_PRINT_REQUESTS)));
   const [courtSlots, setCourtSlots] = useState<CourtSlot[]>(usingSupabase ? [] : COURT_SLOTS);
-  const [courtReservations, setCourtReservations] = useState<CourtReservation[]>(() => sample(INITIAL_COURT_RESERVATIONS));
+  const [courtReservations, setCourtReservations] = useState<CourtReservation[]>(() => (usingSupabase ? [] : sample(INITIAL_COURT_RESERVATIONS)));
   const [courtClosures, setCourtClosures] = useState<CourtClosure[]>(usingSupabase ? [] : INITIAL_COURT_CLOSURES);
   const [personnel, setPersonnel] = useState<Personnel[]>(INITIAL_PERSONNEL);
   const [readNotificationIds, setReadNotificationIds] = useState<string[]>([]);
@@ -322,12 +339,15 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
     const pick = <T,>(rows: T[]): T[] => (on ? rows : []);
     setSampleDataState(on);
-    setDocumentRequests(pick(INITIAL_DOCUMENT_REQUESTS));
     setQueueTickets(pick(INITIAL_QUEUE));
-    setIncidents(pick(INITIAL_INCIDENTS));
-    setAppointments(pick(SAMPLE_APPOINTMENTS));
-    setPrintRequests(pick(INITIAL_PRINT_REQUESTS));
-    setCourtReservations(pick(INITIAL_COURT_RESERVATIONS));
+    if (!usingSupabase) {
+      // Connected, these are real requests from the database and stay.
+      setDocumentRequests(pick(INITIAL_DOCUMENT_REQUESTS));
+      setIncidents(pick(INITIAL_INCIDENTS));
+      setAppointments(pick(SAMPLE_APPOINTMENTS));
+      setPrintRequests(pick(INITIAL_PRINT_REQUESTS));
+      setCourtReservations(pick(INITIAL_COURT_RESERVATIONS));
+    }
     if (!usingSupabase) setAnnouncements(pick(INITIAL_ANNOUNCEMENTS)); // real announcements stay
     setReadNotificationIds([]);
     addToast(on ? 'Sample data on' : 'Sample data off', on ? 'Showing made-up records.' : 'Showing an empty, new account.', 'info');
@@ -461,6 +481,76 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAuthenticated, currentUser.id, currentRole, residentsVersion]);
+
+  /* ---------- Requests from Supabase (documents, reports, printing, court, hall visits) ---------- */
+  const [requestsVersion, setRequestsVersion] = useState(0);
+  useEffect(() => {
+    if (!supabase) return;
+    if (!isAuthenticated || currentRole === 'guest') {
+      // Guests only see the reports they file during this visit.
+      setDocumentRequests([]);
+      setPrintRequests([]);
+      setCourtReservations([]);
+      setAppointments([]);
+      if (!isAuthenticated) setIncidents([]);
+      return;
+    }
+    let cancelled = false;
+    loadRequests(currentRole === 'admin' || currentRole === 'superadmin').then(
+      (d) => {
+        if (cancelled) return;
+        setDocumentRequests(d.documentRequests);
+        setIncidents(d.incidents);
+        setPrintRequests(d.printRequests);
+        setCourtReservations(d.courtReservations);
+        setAppointments(d.appointments);
+      },
+      () => {
+        if (!cancelled) addToast('Couldn\u2019t load requests', 'Check your internet connection, then refresh the page.', 'error');
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+    // A newly verified resident (now linked to a record) loads again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthenticated, currentUser.id, currentRole, currentUser.residentId, requestsVersion]);
+
+  /** Why a new request didn't go through, in words a resident understands. */
+  const sendError = (message: string) => {
+    const m = message.toLowerCase();
+    if (m.includes('row-level security')) return 'Your account isn\u2019t verified yet. Barangay staff need to check it first.';
+    if (m.includes('court is closed') || m.includes('pick a weekday')) return message;
+    if (m.includes('duplicate key') && m.includes('appointments')) return 'That time was just taken. Pick another one.';
+    return friendlyDbError(message);
+  };
+
+  /**
+   * Connected: send a new request. It shows right away (number "Saving…"); once the database
+   * answers, the real reference number fills in. If it fails, it's removed and the resident is told why.
+   */
+  const sendNew = <T extends { id: string; referenceNumber: string }>(
+    what: string,
+    setList: React.Dispatch<React.SetStateAction<T[]>>,
+    id: string,
+    run: () => PromiseLike<{ data: unknown; error: { message: string } | null }>,
+    fill: (data: any) => Partial<T>, // eslint-disable-line @typescript-eslint/no-explicit-any
+    onSaved: (saved: Partial<T>) => void,
+  ) => {
+    const fail = (message: string) => {
+      setList((prev) => prev.filter((x) => x.id !== id));
+      addToast(`${what} wasn\u2019t sent`, sendError(message), 'error');
+    };
+    Promise.resolve(run()).then(
+      ({ data, error }) => {
+        if (error || data == null) return fail(error?.message ?? '');
+        const patch = fill(data);
+        setList((prev) => prev.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+        onSaved(patch);
+      },
+      (e: unknown) => fail(e instanceof Error ? e.message : String(e)),
+    );
+  };
 
   /* ---------- Public information from Supabase (services, officials, announcements, answers, court) ---------- */
   // Reload when someone signs in or out: staff also see services hidden from residents.
@@ -597,15 +687,16 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const createDocumentRequest = (data: Partial<DocumentRequest>): DocumentRequest => {
-    const refNum = `REQ-2026-${Math.floor(1000 + Math.random() * 9000)}`;
-    const verCode = `VER-B4A-${Math.floor(10000 + Math.random() * 90000)}-${Math.floor(10 + Math.random() * 90)}`;
+    // Connected: the database gives the reference number and QR code.
+    const refNum = usingSupabase ? 'Saving…' : `REQ-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+    const verCode = usingSupabase ? '' : `VER-B4A-${Math.floor(10000 + Math.random() * 90000)}-${Math.floor(10 + Math.random() * 90)}`;
     
     const newReq: DocumentRequest = {
-      id: 'req-' + Date.now(),
+      id: usingSupabase ? crypto.randomUUID() : 'req-' + Date.now(),
       referenceNumber: refNum,
       documentType: data.documentType || 'barangay_clearance',
       documentTitle: data.documentTitle || 'Barangay Clearance',
-      residentId: data.residentId || currentUser.residentId || 'res-001',
+      residentId: data.residentId || currentUser.residentId || (usingSupabase ? '' : 'res-001'),
       residentName: data.residentName || currentUser.name,
       purok: data.purok || 'Purok 2 - Riverside',
       contactNumber: data.contactNumber || '0917-555-0123',
@@ -643,12 +734,40 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       });
     }
 
+    if (supabase) {
+      sendNew(
+        'The request',
+        setDocumentRequests,
+        newReq.id,
+        () => supabase!.from('document_requests').insert(toDocumentInsert(newReq)).select('reference_number, verification_code, fee, document_title, submitted_at, updated_at').single(),
+        (r) => ({ referenceNumber: r.reference_number, verificationCode: r.verification_code, fee: Number(r.fee), documentTitle: r.document_title, submittedAt: r.submitted_at, updatedAt: r.updated_at }),
+        (saved) => addToast('Request submitted', `Reference ${saved.referenceNumber}. You can follow it in My Requests.`, 'success'),
+      );
+      return newReq;
+    }
     logAudit('Submitted Document Request', 'Documents', `Reference ${refNum} for ${newReq.residentName} (${newReq.documentTitle})`);
     addToast('Request submitted', `Reference ${refNum}. You can follow it in My Requests.`, 'success');
     return newReq;
   };
 
   const updateDocumentRequestStatus = (id: string, status: RequestStatus, staffNotes?: string, rejectionReason?: string) => {
+    const beforeDoc = documentRequests.find((r) => r.id === id);
+    persist(
+      'The request',
+      () =>
+        supabase!
+          .from('document_requests')
+          .update({
+            status,
+            updated_at: new Date().toISOString(),
+            assigned_staff_name: beforeDoc?.assignedStaffName ?? currentUser.name,
+            ...(staffNotes !== undefined ? { staff_notes: staffNotes } : {}),
+            ...(rejectionReason !== undefined ? { rejection_reason: rejectionReason } : {}),
+            ...(status === 'completed' ? { completed_at: new Date().toISOString() } : {}),
+          })
+          .eq('id', id),
+      () => setDocumentRequests((prev) => prev.map((r) => (r.id === id && beforeDoc ? beforeDoc : r))),
+    );
     setDocumentRequests((prev) =>
       prev.map((req) => {
         if (req.id === id) {
@@ -706,12 +825,27 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           : req,
       ),
     );
-    const ref = documentRequests.find(r => r.id === id)?.referenceNumber ?? id;
+    const before = documentRequests.find(r => r.id === id);
+    if (before) {
+      const requirements = changes.newIdFileName
+        ? before.requirementsSubmitted.map(r => (/id/i.test(r.name) ? { ...r, submitted: true, verified: false } : r))
+        : before.requirementsSubmitted;
+      persist(
+        'Your fixed request',
+        () => supabase!.from('document_requests').update({ purpose: changes.purpose ?? before.purpose, requirements_submitted: requirements, status: 'submitted' }).eq('id', id),
+        () => setDocumentRequests(prev => prev.map(r => (r.id === id ? before : r))),
+      );
+    }
+    const ref = before?.referenceNumber ?? id;
     logAudit('Resident fixed and resent a returned request', 'Documents', `Request ${ref}`);
   };
 
   const assignDocumentRequest = (id: string, staffName: string) => {
+    const beforeDoc = documentRequests.find((r) => r.id === id);
     setDocumentRequests((prev) => prev.map((r) => (r.id === id ? { ...r, assignedStaffName: staffName } : r)));
+    persist('Assigning the request', () => supabase!.from('document_requests').update({ assigned_staff_name: staffName }).eq('id', id), () =>
+      setDocumentRequests((prev) => prev.map((r) => (r.id === id && beforeDoc ? beforeDoc : r))),
+    );
     const ref = documentRequests.find((r) => r.id === id)?.referenceNumber ?? id;
     logAudit('Assigned Document Request', 'Documents', `Request ${ref} assigned to ${staffName} by ${currentUser.name}`);
   };
@@ -832,7 +966,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const createIncidentReport = (data: Partial<IncidentReport>): IncidentReport => {
-    const refNum = `INC-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+    const refNum = usingSupabase ? 'Saving\u2026' : `INC-2026-${Math.floor(1000 + Math.random() * 9000)}`;
     const newInc: IncidentReport = {
       id: 'inc-' + Date.now(),
       referenceNumber: refNum,
@@ -858,12 +992,41 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
 
     setIncidents((prev) => [newInc, ...prev]);
+    if (supabase) {
+      sendNew(
+        'The report',
+        setIncidents,
+        newInc.id,
+        () => supabase!.rpc('file_report', { report: toReportRpc(newInc) }),
+        (ref: string) => ({ referenceNumber: ref }),
+        (saved) => addToast('Report submitted', `Tracking number ${saved.referenceNumber}. Barangay staff will review it.`, 'success'),
+      );
+      return newInc;
+    }
     logAudit('Submitted Community Incident Report', 'Records', `Incident Ref ${refNum}: ${newInc.title}`);
     addToast('Report submitted', `Tracking number ${refNum}. Barangay staff will review it.`, 'success');
     return newInc;
   };
 
   const updateIncidentReportStatus = (id: string, status: IncidentStatus, note: string, assignedTo?: string) => {
+    const beforeInc = incidents.find((i) => i.id === id);
+    if (beforeInc) {
+      const entry = { status, updatedAt: new Date().toISOString(), updatedBy: currentUser.name, note };
+      persist(
+        'The report update',
+        () =>
+          supabase!
+            .from('incident_reports')
+            .update({
+              status,
+              status_history: [...beforeInc.statusHistory, entry],
+              ...(assignedTo ? { assigned_to: assignedTo } : {}),
+              ...(status === 'resolved' ? { resolution_summary: note } : {}),
+            })
+            .eq('id', id),
+        () => setIncidents((prev) => prev.map((i) => (i.id === id ? beforeInc : i))),
+      );
+    }
     setIncidents((prev) =>
       prev.map((inc) => {
         if (inc.id === id) {
@@ -894,7 +1057,11 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   /** Staff-only note on a report. Never shown to residents. */
   const setIncidentInternalNote = (id: string, note: string) => {
+    const beforeInc = incidents.find((i) => i.id === id);
     setIncidents((prev) => prev.map((inc) => (inc.id === id ? { ...inc, internalNotes: note } : inc)));
+    persist('The staff note', () => supabase!.from('incident_reports').update({ internal_notes: note }).eq('id', id), () =>
+      setIncidents((prev) => prev.map((i) => (i.id === id && beforeInc ? beforeInc : i))),
+    );
     const ref = incidents.find((i) => i.id === id)?.referenceNumber ?? id;
     logAudit('Updated Internal Note', 'Records', `Incident ${ref}. Staff: ${currentUser.name}`);
   };
@@ -1098,14 +1265,39 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     addToast('Answer removed', 'Ka-Barangay AI will no longer use it.', 'success');
   };
 
+  const updateAppointmentStatus = (id: string, status: Appointment['status']) => {
+    const before = appointments.find((a) => a.id === id);
+    setAppointments((prev) => prev.map((a) => (a.id === id ? { ...a, status } : a)));
+    persist('The hall visit', () => supabase!.from('appointments').update({ status }).eq('id', id), () =>
+      setAppointments((prev) => prev.map((a) => (a.id === id && before ? before : a))),
+    );
+    logAudit('Updated Hall Visit', 'Queue', `Visit ${before?.referenceNumber ?? id} set to ${status}. Staff: ${currentUser.name}`);
+    addToast(
+      status === 'cancelled' ? 'Visit cancelled' : 'Visit marked done',
+      status === 'cancelled' ? `${before?.residentName ?? 'The resident'} will see it in their notifications.` : `${before?.residentName ?? 'The resident'} came to the hall.`,
+      'success',
+    );
+  };
+
   const bookAppointment = (data: Omit<Appointment, 'id' | 'referenceNumber'>): Appointment => {
-    const refNum = `APT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+    const refNum = usingSupabase ? 'Saving\u2026' : `APT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
     const newApt: Appointment = {
       ...data,
-      id: 'apt-' + Date.now(),
+      id: usingSupabase ? crypto.randomUUID() : 'apt-' + Date.now(),
       referenceNumber: refNum
     };
     setAppointments((prev) => [newApt, ...prev]);
+    if (supabase) {
+      sendNew(
+        'The appointment',
+        setAppointments,
+        newApt.id,
+        () => supabase!.from('appointments').insert(toAppointmentInsert(newApt)).select('reference_number').single(),
+        (r) => ({ referenceNumber: r.reference_number }),
+        (saved) => addToast('Appointment booked', `${data.date}, ${data.timeSlot}. Reference ${saved.referenceNumber}.`, 'success'),
+      );
+      return newApt;
+    }
     logAudit('Scheduled Citizen Appointment', 'Queue', `Appointment ${refNum} on ${data.date} (${data.timeSlot})`);
     addToast('Appointment booked', `${data.date}, ${data.timeSlot}. Reference ${refNum}.`, 'success');
     return newApt;
@@ -1114,21 +1306,46 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const createPrintRequest = (
     data: Omit<PrintRequest, 'id' | 'referenceNumber' | 'status' | 'submittedAt'>
   ): PrintRequest => {
-    const refNum = `PRT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+    const refNum = usingSupabase ? 'Saving\u2026' : `PRT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
     const newReq: PrintRequest = {
       ...data,
-      id: 'prt-' + Date.now(),
+      id: usingSupabase ? crypto.randomUUID() : 'prt-' + Date.now(),
       referenceNumber: refNum,
       status: 'pending',
       submittedAt: new Date().toLocaleString('en-US', { hour12: true, month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' })
     };
     setPrintRequests((prev) => [newReq, ...prev]);
+    if (supabase) {
+      sendNew(
+        'The print request',
+        setPrintRequests,
+        newReq.id,
+        () => supabase!.from('print_requests').insert(toPrintInsert(newReq)).select('reference_number, submitted_at').single(),
+        (r) => ({ referenceNumber: r.reference_number, submittedAt: r.submitted_at }),
+        (saved) => addToast('Print request submitted', `Reference ${saved.referenceNumber}. We will tell you when it is ready.`, 'success'),
+      );
+      return newReq;
+    }
     logAudit('Submitted Print Request', 'Documents', `Reference ${refNum} for ${newReq.residentName} (${newReq.pages} pages x ${newReq.copies})`);
     addToast('Print request submitted', `Reference ${refNum}. We will tell you when it is ready.`, 'success');
     return newReq;
   };
 
   const updatePrintRequestStatus = (id: string, status: PrintStatus, notes?: string) => {
+    const beforePrint = printRequests.find((p) => p.id === id);
+    persist(
+      'The print request',
+      () =>
+        supabase!
+          .from('print_requests')
+          .update({
+            status,
+            ...(notes !== undefined ? { notes } : {}),
+            ...(status === 'rejected' && notes !== undefined ? { rejection_reason: notes } : {}),
+          })
+          .eq('id', id),
+      () => setPrintRequests((prev) => prev.map((p) => (p.id === id && beforePrint ? beforePrint : p))),
+    );
     setPrintRequests((prev) =>
       prev.map((p) => (p.id === id ? { ...p, status, notes: notes ?? p.notes, rejectionReason: status === 'rejected' ? notes : p.rejectionReason } : p))
     );
@@ -1145,17 +1362,28 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const createCourtReservation = (data: Pick<CourtReservation, 'date' | 'slotId' | 'activity'>): CourtReservation => {
-    const refNum = `CRT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+    const refNum = usingSupabase ? 'Saving\u2026' : `CRT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
     const newRes: CourtReservation = {
       ...data,
-      id: 'crt-' + Date.now(),
+      id: usingSupabase ? crypto.randomUUID() : 'crt-' + Date.now(),
       referenceNumber: refNum,
-      residentId: currentUser.residentId || currentUser.id,
+      residentId: currentUser.residentId || (usingSupabase ? '' : currentUser.id),
       residentName: currentUser.name,
       status: 'pending',
       submittedAt: new Date().toLocaleString('en-US', { hour12: true, month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' })
     };
     setCourtReservations((prev) => [newRes, ...prev]);
+    if (supabase) {
+      sendNew(
+        'The court request',
+        setCourtReservations,
+        newRes.id,
+        () => supabase!.from('court_reservations').insert(toCourtInsert(newRes)).select('reference_number, submitted_at').single(),
+        (r) => ({ referenceNumber: r.reference_number, submittedAt: r.submitted_at }),
+        (saved) => addToast('Reservation request sent', `Reference ${saved.referenceNumber}. We will tell you once the barangay approves it.`, 'success'),
+      );
+      return newRes;
+    }
     const slot = COURT_SLOTS.find((s) => s.id === data.slotId);
     logAudit('Submitted Court Reservation', 'Queue', `Reservation ${refNum} on ${data.date} (${slot?.label ?? data.slotId})`);
     addToast('Reservation request sent', `Reference ${refNum}. We will tell you once the barangay approves it.`, 'success');
@@ -1163,7 +1391,11 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const updateCourtReservationStatus = (id: string, status: CourtReservationStatus, notes?: string) => {
+    const beforeRes = courtReservations.find((r) => r.id === id);
     setCourtReservations((prev) => prev.map((r) => (r.id === id ? { ...r, status, notes: notes ?? r.notes } : r)));
+    persist('The court booking', () => supabase!.from('court_reservations').update({ status, ...(notes !== undefined ? { notes } : {}) }).eq('id', id), () =>
+      setCourtReservations((prev) => prev.map((r) => (r.id === id && beforeRes ? beforeRes : r))),
+    );
     const ref = courtReservations.find((r) => r.id === id)?.referenceNumber ?? id;
     logAudit('Updated Court Reservation', 'Queue', `Court reservation ${ref} set to ${status}. Staff: ${currentUser.name}`);
     addToast(`${ref}: ${status}`, 'The resident will see the update in My Requests.', 'success');
@@ -1394,6 +1626,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         updateKnowledgeItem,
         removeKnowledgeItem,
         bookAppointment,
+        updateAppointmentStatus,
         printRequests,
         createPrintRequest,
         updatePrintRequestStatus,

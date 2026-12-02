@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { CircleAlert, CircleCheck, CircleX } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import type { DocumentRequest } from '../../types';
+import { usingSupabase } from '../../lib/supabase';
+import { verifyDocument } from '../../lib/db/requests';
 import { useT } from '../../i18n';
 import { Button, Field, Input, formatShortDateTime } from '../ui';
 import { FormActions, IconCircle, Page, PageTitle, Section } from '../resident/kit';
@@ -49,9 +51,12 @@ export const DocumentVerification: React.FC = () => {
     }
     setError(undefined);
     setChecked(clean);
+    const show = (doc: DocumentRequest | null | undefined) =>
+      setOutcome(doc ? { kind: ISSUED.includes(doc.status) ? 'valid' : 'not_issued', doc } : { kind: 'not_found', looksLikeReference: /^REQ-/.test(clean) });
     const doc = documentRequests.find(d => d.verificationCode.toUpperCase() === clean);
-    if (!doc) setOutcome({ kind: 'not_found', looksLikeReference: /^REQ-/.test(clean) });
-    else setOutcome({ kind: ISSUED.includes(doc.status) ? 'valid' : 'not_issued', doc });
+    // Connected: any document the barangay issued, not just ones on this device.
+    if (!doc && usingSupabase && !/^REQ-/.test(clean)) verifyDocument(raw).then(show, () => show(null));
+    else show(doc);
   };
 
   const head = (tone: IconTone, icon: React.ReactNode, title: string, text: string) => (
@@ -118,8 +123,8 @@ export const DocumentVerification: React.FC = () => {
                 <dl className="mt-3">
                   <Row label={t('Document')}>{outcome.doc.documentTitle}</Row>
                   <Row label={t('Name')}>{outcome.doc.residentName}</Row>
-                  <Row label={t('Purok')}>{outcome.doc.purok}</Row>
-                  <Row label={t('For')}>{outcome.doc.purpose || t('Not stated')}</Row>
+                  {outcome.doc.purok && <Row label={t('Purok')}>{outcome.doc.purok}</Row>}
+                  {(outcome.doc.purpose || !usingSupabase) && <Row label={t('For')}>{outcome.doc.purpose || t('Not stated')}</Row>}
                   <Row label={t('Date')}>{formatShortDateTime(outcome.doc.updatedAt)}</Row>
                   {captain && <Row label={t('Signed by')}>{captain.name}</Row>}
                   <Row label={t('Code')}>{outcome.doc.verificationCode}</Row>

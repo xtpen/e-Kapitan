@@ -170,4 +170,17 @@ export default {
   'Your account is verified': 'Verified na ang account mo',
   'You can now request documents and book the court.': 'Pwede ka nang mag-request ng dokumento at mag-book ng court.',
   'Get a document': 'Kumuha ng dokumento',
+  Scheduled: 'Naka-iskedyul',
+  'Your hall visit was cancelled.': 'Na-cancel ang pagbisita mo sa hall.',
+  '{day}, {time}. Please book another time.': '{day}, {time}. Mag-book po ulit ng ibang oras.',
+  Moved: 'Inilipat',
+  // Request pages before the account is verified
+  'Almost there': 'Malapit na',
+  '{feature} opens once barangay staff have checked your account. We’ll let you know.':
+    'Magbubukas ang {feature} kapag na-check na ng staff ng barangay ang account mo. Sasabihan ka namin.',
+  'They compare your ID with the resident records, so requests in your name really come from you.':
+    'Ikinukumpara nila ang ID mo sa listahan ng mga residente, para siguradong ikaw talaga ang nagre-request.',
+  'Requesting documents': 'Pag-request ng dokumento',
+  'Booking the court': 'Pag-book ng court',
+  'Visiting the hall': 'Pagbisita sa hall',
 };

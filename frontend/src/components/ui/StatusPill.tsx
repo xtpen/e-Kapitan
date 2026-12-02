@@ -70,8 +70,8 @@ export const courtStatus: Record<CourtReservationStatus, StatusInfo> = {
 };
 
 export const appointmentStatus: Record<Appointment['status'], StatusInfo> = {
-  confirmed: { label: 'Approved', tone: 'success' },
-  rescheduled: { label: 'Pending', tone: 'warning' },
+  confirmed: { label: 'Scheduled', tone: 'success' }, // booked straight away; nobody approves a visit
+  rescheduled: { label: 'Moved', tone: 'warning' },
   completed: { label: 'Completed', tone: 'neutral' },
   cancelled: { label: 'Cancelled', tone: 'danger' },
 };

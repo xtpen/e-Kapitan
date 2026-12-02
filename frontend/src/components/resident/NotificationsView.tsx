@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bell, CircleDot, FileText, Printer, TriangleAlert, UserCheck } from 'lucide-react';
+import { Bell, CalendarDays, CircleDot, FileText, Printer, TriangleAlert, UserCheck } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import { Button } from '../ui';
 import { useResidentActivity, type NotificationCategory, type ResidentNotification } from './useResidentActivity';
@@ -18,6 +18,7 @@ const KIND: Record<NotificationCategory, { icon: React.ReactNode; tone: IconTone
   reports: { icon: <TriangleAlert />, tone: 'red' },
   printing: { icon: <Printer />, tone: 'green' },
   court: { icon: <CircleDot />, tone: 'amber' },
+  visits: { icon: <CalendarDays />, tone: 'blue' },
 };
 
 export const NotificationsView: React.FC = () => {
