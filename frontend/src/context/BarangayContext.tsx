@@ -4,6 +4,7 @@ import { loadPublicData, toService, toOfficial, toAnnouncement, toKnowledge, fri
 import { loadResidents, toResident } from '../lib/db/residents';
 import { loadRequests, toAppointmentInsert, toCourtInsert, toDocumentInsert, toPrintInsert, toReportRpc } from '../lib/db/requests';
 import { uploadFile } from '../lib/db/uploads';
+import { loadAuditLogs, writeAudit } from '../lib/db/audit';
 import { createInvite, loadMyAccess, loadPersonnel, toPersonnel, type StaffInvite } from '../lib/db/personnel';
 import type { User } from '@supabase/supabase-js';
 import { supabase, usingSupabase, friendlyAuthError, setRememberMe, openedFromResetLink, hasSavedSession } from '../lib/supabase';
@@ -323,7 +324,8 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [readNotificationIds, setReadNotificationIds] = useState<string[]>([]);
   const [smsUpdates, setSmsUpdates] = useState<boolean>(true);
   const [announcements, setAnnouncements] = useState<Announcement[]>(() => (usingSupabase ? [] : sample(INITIAL_ANNOUNCEMENTS)));
-  const [auditLogs, setAuditLogs] = useState<AuditLog[]>(INITIAL_AUDIT_LOGS);
+  // Connected: loaded from Supabase for staff with "reports" access (others get none).
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>(usingSupabase ? [] : INITIAL_AUDIT_LOGS);
   const [knowledgeBase, setKnowledgeBase] = useState<KnowledgeBaseItem[]>(usingSupabase ? [] : INITIAL_KNOWLEDGE_BASE);
   const [priorityCriteria, setPriorityCriteria] = useState<PriorityCriteriaConfig[]>(INITIAL_PRIORITY_CRITERIA);
 
@@ -369,17 +371,22 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const logAudit = (action: string, category: 'Records' | 'Documents' | 'Queue' | 'Security' | 'Configuration', details: string) => {
+    // Connected: only staff actions go in the log (residents' requests already record who sent what).
+    const staff = currentRole === 'admin' || currentRole === 'superadmin';
+    if (usingSupabase && !staff) return;
     const newLog: AuditLog = {
-      id: 'log-' + Date.now(),
-      timestamp: new Date().toLocaleString('en-US', { hour12: false }),
+      id: usingSupabase ? crypto.randomUUID() : 'log-' + Date.now(),
+      timestamp: usingSupabase ? new Date().toISOString() : new Date().toLocaleString('en-US', { hour12: false }),
       userName: currentUser.name,
       userRole: currentUser.roleTitle,
       action,
       category,
       details,
-      ipAddress: '192.168.1.45 (Local Node)'
+      ipAddress: usingSupabase ? undefined : '192.168.1.45 (Local Node)'
     };
     setAuditLogs((prev) => [newLog, ...prev]);
+    // The database records the real account and time with it (migrations/009_audit_log.sql).
+    if (usingSupabase) void writeAudit(newLog);
   };
 
   /* ---------- Real sign-in (Supabase). Without keys, the demo sign-in (switchUserRole) is used. ---------- */
@@ -583,6 +590,24 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       window.removeEventListener('focus', refresh);
     };
   }, [isAuthenticated, currentRole]);
+
+  /* ---------- Audit log (staff with "reports" access can read it) ---------- */
+  useEffect(() => {
+    if (!supabase) return;
+    if (!isAuthenticated || (currentRole !== 'admin' && currentRole !== 'superadmin')) {
+      setAuditLogs([]);
+      return;
+    }
+    let cancelled = false;
+    loadAuditLogs().then(
+      (logs) => !cancelled && setAuditLogs(logs),
+      () => !cancelled && setAuditLogs([]),
+    );
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthenticated, currentRole, currentUser.id, requestsVersion]);
 
   /** Why a new request didn't go through, in words a resident understands. */
   const sendError = (message: string) => {
