@@ -52,7 +52,7 @@ export const ReturnedFixSheet: React.FC<{ request: DocumentRequest | null; onClo
       appointmentDate: date || undefined,
       newIdFileName: idFile?.name,
       note: note.trim() || undefined,
-    });
+    }, idFile);
     addToast(t('Sent again'), t('We will let you know after the barangay checks it.'), 'success');
     onClose();
   };

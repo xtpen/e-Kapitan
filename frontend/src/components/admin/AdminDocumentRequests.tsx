@@ -1,6 +1,8 @@
 import React, { useRef, useState } from 'react';
 import { CheckCircle2, Circle, Download, IdCard, Search } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
+import { FileLink } from './FileLink';
+import { usingSupabase } from '../../lib/supabase';
 import type { DocumentRequest, RequestStatus } from '../../types';
 import {
   Button,
@@ -203,10 +205,17 @@ export const AdminDocumentRequests: React.FC = () => {
             </li>
           ))}
         </ul>
-        <div className="mt-3 rounded-control bg-surface-muted px-3 py-2.5 flex items-center gap-3 text-meta text-muted">
-          <IdCard className="w-5 h-5 shrink-0" strokeWidth={1.8} aria-hidden="true" />
-          <span>Valid ID photo shows here once uploaded.</span>
-        </div>
+        {/* The ID photo they uploaded with this request, to compare with the person at the counter. */}
+        {d.requirementsSubmitted.find(r => r.filePath) ? (
+          <div className="mt-3">
+            <FileLink path={d.requirementsSubmitted.find(r => r.filePath)!.filePath!} label="Valid ID photo" preview />
+          </div>
+        ) : (
+          <div className="mt-3 rounded-control bg-surface-muted px-3 py-2.5 flex items-center gap-3 text-meta text-muted">
+            <IdCard className="w-5 h-5 shrink-0" strokeWidth={1.8} aria-hidden="true" />
+            <span>{usingSupabase ? 'No ID photo was uploaded with this request. Check their ID at the counter.' : 'Demo mode: ID photos aren’t stored.'}</span>
+          </div>
+        )}
 
         <Field label="Handled by">
           {p => (

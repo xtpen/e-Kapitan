@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { isMobile, normalizeMobile } from '../../lib/phone';
-import { CheckCircle2, ChevronDown } from 'lucide-react';
+import { CheckCircle2, ChevronDown, FileText } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import type { DocumentRequest, DocumentType } from '../../types';
 import { Button, Checkbox, Field, FileUpload, Input, Select, Switch, formatPeso, todayISO } from '../ui';
@@ -62,6 +62,25 @@ const Row: React.FC<{ label: string; children: React.ReactNode }> = ({ label, ch
   </div>
 );
 
+/** The chosen ID as a small picture (a PDF shows its name), read straight from the phone. */
+export const IdPreview: React.FC<{ file: File }> = ({ file }) => {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!file.type.startsWith('image/')) return setUrl(null);
+    const u = URL.createObjectURL(file);
+    setUrl(u);
+    return () => URL.revokeObjectURL(u);
+  }, [file]);
+  return url ? (
+    <img src={url} alt={file.name} className="mt-2 w-full max-h-48 object-contain rounded-control border border-line-soft bg-surface-muted" />
+  ) : (
+    <span className="mt-2 flex items-center gap-2 rounded-control border border-line-soft bg-surface-muted px-3 py-2 text-meta font-semibold">
+      <FileText className="w-5 h-5 shrink-0 text-muted" aria-hidden="true" />
+      <span className="min-w-0 break-words">{file.name}</span>
+    </span>
+  );
+};
+
 /**
  * Resident · Request a document (tab id `request_wizard`). Opened from the Documents list.
  * A few fields per step, a short summary before sending, then a simple confirmation.
@@ -115,7 +134,7 @@ export const DocumentRequestWizard: React.FC<DocumentRequestWizardProps> = ({ in
     service.fee === 0
       ? t('Free')
       : canWaive && wantsWaiver
-        ? t('Free ({reason})', { reason: t(waiverLabel).toLowerCase() })
+        ? t('Free: {reason}', { reason: t(waiverLabel) })
         : t('{fee}, pay at the hall', { fee: formatPeso(fee) });
 
   /* ---------- Validation, one step at a time (same rules as before) ---------- */
@@ -185,7 +204,7 @@ export const DocumentRequestWizard: React.FC<DocumentRequestWizardProps> = ({ in
         const isId = /\bid\b/i.test(r);
         return { name: r, submitted: isId, verified: false };
       }),
-    });
+    }, { validId });
     setSubmitted(req);
   };
 
@@ -344,7 +363,14 @@ export const DocumentRequestWizard: React.FC<DocumentRequestWizardProps> = ({ in
                   <Row label={t('Purok')}>{purok}</Row>
                   <Row label={t('For')}>{purpose === 'Other' ? finalPurpose : t(finalPurpose)}</Row>
                   <Row label={t('Pick up on')}>{formatPickUpDate(claimDate)}</Row>
-                  <Row label={t('ID')}>{validId?.name ?? ''}</Row>
+                  {validId && (
+                    <div className="py-3 border-b border-line-soft">
+                      <dt className="text-meta text-muted">{t('ID')}</dt>
+                      <dd>
+                        <IdPreview file={validId} />
+                      </dd>
+                    </div>
+                  )}
                   <Row label={t('Cost')}>{feeText}</Row>
                 </dl>
 

@@ -81,6 +81,7 @@ export default {
   ID: 'ID',
   Cost: 'Bayad',
   'Free ({reason})': 'Libre ({reason})',
+  'Free: {reason}': 'Libre: {reason}',
   '{fee}, pay at the hall': '{fee}, bayaran sa hall',
   'What to bring': 'Mga dadalhin',
   'I agree to share these details with the hall': 'Pumapayag akong ibigay ang mga detalyeng ito sa hall',

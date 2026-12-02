@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Download, Lock, Search } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
+import { FileLink } from './FileLink';
 import type { IncidentCategory, IncidentReport, IncidentStatus } from '../../types';
 import {
   Button,
@@ -229,6 +230,19 @@ export const AdminComplaints: React.FC = () => {
 
         <h3 className="font-semibold text-meta mt-4 mb-1">What happened</h3>
         <p className="text-meta">{r.description}</p>
+
+        {(r.attachmentPaths?.length ?? 0) > 0 && (
+          <>
+            <h3 className="font-semibold text-meta mt-4 mb-1">
+              {r.attachmentPaths!.length === 1 ? 'Photo or file they sent' : `${r.attachmentPaths!.length} photos or files they sent`}
+            </h3>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {r.attachmentPaths!.map((p, i) => (
+                <FileLink key={p} path={p} label={`Attachment ${i + 1}`} preview />
+              ))}
+            </div>
+          </>
+        )}
 
         {r.resolutionSummary && r.status === 'resolved' && (
           <p className="mt-3 text-meta rounded-control bg-success-bg text-success-fg px-3 py-2">
