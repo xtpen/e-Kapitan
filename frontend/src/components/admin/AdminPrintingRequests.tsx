@@ -1,6 +1,8 @@
 import React, { useRef, useState } from 'react';
 import { FileText, Search } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
+import { FileLink } from './FileLink';
+import { usingSupabase } from '../../lib/supabase';
 import type { PrintRequest, PrintStatus } from '../../types';
 import {
   Button,
@@ -102,7 +104,11 @@ export const AdminPrintingRequests: React.FC = () => {
           <span className="block font-semibold truncate" title={p.fileName}>
             {p.fileName}
           </span>
-          <span className="block text-caption text-muted">Opening the file here is coming soon.</span>
+          {p.filePath ? (
+            <FileLink path={p.filePath} label="Open the file to print" />
+          ) : (
+            <span className="block text-caption text-muted">{usingSupabase ? 'The file wasn’t uploaded. Ask them to bring it on a flash drive.' : 'Demo mode: files aren’t stored.'}</span>
+          )}
         </span>
       </div>
 

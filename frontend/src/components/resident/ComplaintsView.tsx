@@ -137,7 +137,7 @@ export const ComplaintsView: React.FC = () => {
       ...(isGuest
         ? { isAnonymous: !guestName.trim(), reporterName: guestName.trim() || 'Anonymous Guest', reporterContact: guestMobile.trim() ? normalizeMobile(guestMobile) : 'Not provided' }
         : { isAnonymous: anonymous, reporterName: currentUser.name, reporterContact: currentUser.email }),
-    });
+    }, files);
     if (anonymous || isGuest) setMyAnonymousIds(ids => [created.id, ...ids]);
     setJustFiled(created);
     setOpenId(created.id);

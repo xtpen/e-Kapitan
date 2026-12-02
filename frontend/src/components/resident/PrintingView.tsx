@@ -127,7 +127,7 @@ export const PrintingView: React.FC = () => {
       paperSize,
       color,
       sides,
-    });
+    }, file);
     setJustSent(created);
     setFile(null);
     setPages('');

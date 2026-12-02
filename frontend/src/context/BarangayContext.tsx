@@ -3,6 +3,7 @@ import { normalizeMobile } from '../lib/phone';
 import { loadPublicData, toService, toOfficial, toAnnouncement, toKnowledge, friendlyDbError } from '../lib/db/publicData';
 import { loadResidents, toResident } from '../lib/db/residents';
 import { loadRequests, toAppointmentInsert, toCourtInsert, toDocumentInsert, toPrintInsert, toReportRpc } from '../lib/db/requests';
+import { uploadFile } from '../lib/db/uploads';
 import type { User } from '@supabase/supabase-js';
 import { supabase, usingSupabase, friendlyAuthError, setRememberMe, openedFromResetLink, hasSavedSession } from '../lib/supabase';
 import { savedTextSizeIsLarge } from './preferencesStorage';
@@ -112,11 +113,12 @@ interface BarangayContextType {
   priorityCriteria: PriorityCriteriaConfig[];
 
   // Interactive Operations
-  createDocumentRequest: (data: Partial<DocumentRequest>) => DocumentRequest;
+  /** `files.validId`: the ID photo, uploaded with the request (connected only). */
+  createDocumentRequest: (data: Partial<DocumentRequest>, files?: { validId?: File | null }) => DocumentRequest;
   updateDocumentRequestStatus: (id: string, status: RequestStatus, staffNotes?: string, rejectionReason?: string) => void;
   assignDocumentRequest: (id: string, staffName: string) => void;
   /** Resident fixes a request that staff returned, and sends it again for checking. */
-  resubmitDocumentRequest: (id: string, changes: { purpose?: string; contactNumber?: string; appointmentDate?: string; newIdFileName?: string; note?: string }) => void;
+  resubmitDocumentRequest: (id: string, changes: { purpose?: string; contactNumber?: string; appointmentDate?: string; newIdFileName?: string; note?: string }, newIdFile?: File | null) => void;
   /** Names of active staff, for "Assigned to" lists. */
   barangayStaff: string[];
   /** Active staff who have access to one area (e.g. only staff who handle documents). */
@@ -131,7 +133,7 @@ interface BarangayContextType {
   completeQueueTicket: (ticketId: string) => void;
   dismissQueueTicket: (ticketId: string) => void;
   
-  createIncidentReport: (data: Partial<IncidentReport>) => IncidentReport;
+  createIncidentReport: (data: Partial<IncidentReport>, files?: File[]) => IncidentReport;
   updateIncidentReportStatus: (id: string, status: IncidentStatus, note: string, assignedTo?: string) => void;
   setIncidentInternalNote: (id: string, note: string) => void;
   
@@ -155,7 +157,7 @@ interface BarangayContextType {
 
   // Printing
   printRequests: PrintRequest[];
-  createPrintRequest: (data: Omit<PrintRequest, 'id' | 'referenceNumber' | 'status' | 'submittedAt'>) => PrintRequest;
+  createPrintRequest: (data: Omit<PrintRequest, 'id' | 'referenceNumber' | 'status' | 'submittedAt'>, file?: File | null) => PrintRequest;
   updatePrintRequestStatus: (id: string, status: PrintStatus, notes?: string) => void;
 
   // Court reservation
@@ -506,7 +508,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setAppointments(d.appointments);
       },
       () => {
-        if (!cancelled) addToast('Couldn\u2019t load requests', 'Check your internet connection, then refresh the page.', 'error');
+        if (!cancelled) addToast('Couldn’t load requests', 'Check your internet connection, then refresh the page.', 'error');
       },
     );
     return () => {
@@ -519,9 +521,10 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   /** Why a new request didn't go through, in words a resident understands. */
   const sendError = (message: string) => {
     const m = message.toLowerCase();
-    if (m.includes('row-level security')) return 'Your account isn\u2019t verified yet. Barangay staff need to check it first.';
+    if (m.includes('row-level security')) return 'Your account isn’t verified yet. Barangay staff need to check it first.';
     if (m.includes('court is closed') || m.includes('pick a weekday')) return message;
     if (m.includes('duplicate key') && m.includes('appointments')) return 'That time was just taken. Pick another one.';
+    if (m.includes('uploaded') || m.includes('too big') || m.includes('use a photo')) return message;
     return friendlyDbError(message);
   };
 
@@ -539,7 +542,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   ) => {
     const fail = (message: string) => {
       setList((prev) => prev.filter((x) => x.id !== id));
-      addToast(`${what} wasn\u2019t sent`, sendError(message), 'error');
+      addToast(`${what} wasn’t sent`, sendError(message), 'error');
     };
     Promise.resolve(run()).then(
       ({ data, error }) => {
@@ -686,7 +689,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     );
   };
 
-  const createDocumentRequest = (data: Partial<DocumentRequest>): DocumentRequest => {
+  const createDocumentRequest = (data: Partial<DocumentRequest>, files?: { validId?: File | null }): DocumentRequest => {
     // Connected: the database gives the reference number and QR code.
     const refNum = usingSupabase ? 'Saving…' : `REQ-2026-${Math.floor(1000 + Math.random() * 9000)}`;
     const verCode = usingSupabase ? '' : `VER-B4A-${Math.floor(10000 + Math.random() * 90000)}-${Math.floor(10 + Math.random() * 90)}`;
@@ -739,8 +742,20 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         'The request',
         setDocumentRequests,
         newReq.id,
-        () => supabase!.from('document_requests').insert(toDocumentInsert(newReq)).select('reference_number, verification_code, fee, document_title, submitted_at, updated_at').single(),
-        (r) => ({ referenceNumber: r.reference_number, verificationCode: r.verification_code, fee: Number(r.fee), documentTitle: r.document_title, submittedAt: r.submitted_at, updatedAt: r.updated_at }),
+        async () => {
+          // The ID photo goes up first; the request is only sent once it's safely stored.
+          let requirements = newReq.requirementsSubmitted;
+          if (files?.validId) {
+            const path = await uploadFile(files.validId, 'requests', newReq.id);
+            requirements = requirements.map((r) => (/\bid\b/i.test(r.name) ? { ...r, submitted: true, filePath: path } : r));
+          }
+          return supabase!
+            .from('document_requests')
+            .insert(toDocumentInsert({ ...newReq, requirementsSubmitted: requirements }))
+            .select('reference_number, verification_code, fee, document_title, submitted_at, updated_at, requirements_submitted')
+            .single();
+        },
+        (r) => ({ referenceNumber: r.reference_number, verificationCode: r.verification_code, fee: Number(r.fee), documentTitle: r.document_title, submittedAt: r.submitted_at, updatedAt: r.updated_at, requirementsSubmitted: r.requirements_submitted }),
         (saved) => addToast('Request submitted', `Reference ${saved.referenceNumber}. You can follow it in My Requests.`, 'success'),
       );
       return newReq;
@@ -804,6 +819,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const resubmitDocumentRequest = (
     id: string,
     changes: { purpose?: string; contactNumber?: string; appointmentDate?: string; newIdFileName?: string; note?: string },
+    newIdFile?: File | null,
   ) => {
     const now = new Date().toLocaleString('en-US', { hour12: true, month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' });
     setDocumentRequests(prev =>
@@ -832,7 +848,14 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         : before.requirementsSubmitted;
       persist(
         'Your fixed request',
-        () => supabase!.from('document_requests').update({ purpose: changes.purpose ?? before.purpose, requirements_submitted: requirements, status: 'submitted' }).eq('id', id),
+        async () => {
+          let reqs = requirements;
+          if (newIdFile) {
+            const path = await uploadFile(newIdFile, 'requests', id);
+            reqs = reqs.map((r) => (/\bid\b/i.test(r.name) ? { ...r, submitted: true, verified: false, filePath: path } : r));
+          }
+          return supabase!.from('document_requests').update({ purpose: changes.purpose ?? before.purpose, requirements_submitted: reqs, status: 'submitted' }).eq('id', id);
+        },
         () => setDocumentRequests(prev => prev.map(r => (r.id === id ? before : r))),
       );
     }
@@ -965,8 +988,8 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     addToast('Ticket Marked as No Show', 'Ticket skipped and archived.', 'warning');
   };
 
-  const createIncidentReport = (data: Partial<IncidentReport>): IncidentReport => {
-    const refNum = usingSupabase ? 'Saving\u2026' : `INC-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+  const createIncidentReport = (data: Partial<IncidentReport>, files?: File[]): IncidentReport => {
+    const refNum = usingSupabase ? 'Saving…' : `INC-2026-${Math.floor(1000 + Math.random() * 9000)}`;
     const newInc: IncidentReport = {
       id: 'inc-' + Date.now(),
       referenceNumber: refNum,
@@ -997,8 +1020,17 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         'The report',
         setIncidents,
         newInc.id,
-        () => supabase!.rpc('file_report', { report: toReportRpc(newInc) }),
-        (ref: string) => ({ referenceNumber: ref }),
+        async () => {
+          // Photos first (guests' go to their own guest folder), then the report with their paths.
+          // Photos are optional: one that fails to upload doesn't stop the report.
+          const uploads = await Promise.allSettled((files ?? []).map((f) => uploadFile(f, 'reports')));
+          const attachmentPaths = uploads.flatMap((u) => (u.status === 'fulfilled' ? [u.value] : []));
+          const failed = uploads.filter((u) => u.status === 'rejected').length;
+          if (failed) addToast(failed === 1 ? 'A photo wasn’t attached' : `${failed} photos weren’t attached`, 'Your report was still sent. You can show the photo to staff at the hall.', 'warning');
+          const result = await supabase!.rpc('file_report', { report: toReportRpc({ ...newInc, attachmentPaths }) });
+          return { ...result, data: result.data ? { ref: result.data as string, attachmentPaths } : null };
+        },
+        (r: { ref: string; attachmentPaths: string[] }) => ({ referenceNumber: r.ref, attachmentPaths: r.attachmentPaths }),
         (saved) => addToast('Report submitted', `Tracking number ${saved.referenceNumber}. Barangay staff will review it.`, 'success'),
       );
       return newInc;
@@ -1280,7 +1312,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const bookAppointment = (data: Omit<Appointment, 'id' | 'referenceNumber'>): Appointment => {
-    const refNum = usingSupabase ? 'Saving\u2026' : `APT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+    const refNum = usingSupabase ? 'Saving…' : `APT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
     const newApt: Appointment = {
       ...data,
       id: usingSupabase ? crypto.randomUUID() : 'apt-' + Date.now(),
@@ -1304,9 +1336,10 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const createPrintRequest = (
-    data: Omit<PrintRequest, 'id' | 'referenceNumber' | 'status' | 'submittedAt'>
+    data: Omit<PrintRequest, 'id' | 'referenceNumber' | 'status' | 'submittedAt'>,
+    file?: File | null,
   ): PrintRequest => {
-    const refNum = usingSupabase ? 'Saving\u2026' : `PRT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+    const refNum = usingSupabase ? 'Saving…' : `PRT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
     const newReq: PrintRequest = {
       ...data,
       id: usingSupabase ? crypto.randomUUID() : 'prt-' + Date.now(),
@@ -1320,8 +1353,11 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         'The print request',
         setPrintRequests,
         newReq.id,
-        () => supabase!.from('print_requests').insert(toPrintInsert(newReq)).select('reference_number, submitted_at').single(),
-        (r) => ({ referenceNumber: r.reference_number, submittedAt: r.submitted_at }),
+        async () => {
+          const filePath = file ? await uploadFile(file, 'prints', newReq.id) : undefined;
+          return supabase!.from('print_requests').insert(toPrintInsert({ ...newReq, filePath })).select('reference_number, submitted_at, file_path').single();
+        },
+        (r) => ({ referenceNumber: r.reference_number, submittedAt: r.submitted_at, filePath: r.file_path ?? undefined }),
         (saved) => addToast('Print request submitted', `Reference ${saved.referenceNumber}. We will tell you when it is ready.`, 'success'),
       );
       return newReq;
@@ -1362,7 +1398,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const createCourtReservation = (data: Pick<CourtReservation, 'date' | 'slotId' | 'activity'>): CourtReservation => {
-    const refNum = usingSupabase ? 'Saving\u2026' : `CRT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+    const refNum = usingSupabase ? 'Saving…' : `CRT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
     const newRes: CourtReservation = {
       ...data,
       id: usingSupabase ? crypto.randomUUID() : 'crt-' + Date.now(),
@@ -1485,7 +1521,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         addToast('Your account is verified', 'You can now use every service, including document requests.', 'success');
         reloadResidents(); // their own resident record is now readable
       } else if (data.verification_status === 'rejected') {
-        addToast('We couldn\u2019t verify your account', data.rejection_reason || 'Please visit the barangay hall with a valid ID.', 'warning');
+        addToast('We couldn’t verify your account', data.rejection_reason || 'Please visit the barangay hall with a valid ID.', 'warning');
       }
     };
     const timer = setInterval(check, 60_000);

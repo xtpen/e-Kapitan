@@ -126,6 +126,8 @@ export interface DocumentRequest {
     name: string;
     submitted: boolean;
     verified: boolean;
+    /** The uploaded file (private "uploads" bucket), e.g. the ID photo. */
+    filePath?: string;
   }[];
 }
 
@@ -212,6 +214,8 @@ export interface IncidentReport {
   internalNotes?: string;
   resolutionSummary?: string;
   submittedAt: string;
+  /** Photos or PDFs the reporter attached (private "uploads" bucket). */
+  attachmentPaths?: string[];
 }
 
 export interface Appointment {
@@ -237,6 +241,8 @@ export interface PrintRequest {
   residentId: string;
   residentName: string;
   fileName: string;
+  /** The uploaded file in the private "uploads" bucket. */
+  filePath?: string;
   pages: number;
   copies: number;
   paperSize: PaperSize;

@@ -92,6 +92,7 @@ export const fromIncident = (r: Row): IncidentReport => ({
   internalNotes: opt(r.internal_notes),
   resolutionSummary: opt(r.resolution_summary),
   submittedAt: r.submitted_at,
+  attachmentPaths: Array.isArray(r.attachment_paths) ? r.attachment_paths : [],
 });
 
 /** "2026-12-02 14:30" (the form's local time) → a timestamp the database understands. */
@@ -111,7 +112,7 @@ export const toReportRpc = (i: IncidentReport) => ({
   reporter_name: i.isAnonymous ? '' : i.reporterName,
   reporter_contact: i.isAnonymous ? '' : i.reporterContact,
   is_anonymous: i.isAnonymous,
-  attachment_paths: [],
+  attachment_paths: i.attachmentPaths ?? [],
 });
 
 /* ---------- Printing ---------- */
@@ -122,6 +123,7 @@ export const fromPrint = (r: Row): PrintRequest => ({
   residentId: r.resident_id,
   residentName: r.resident_name,
   fileName: r.file_name,
+  filePath: opt(r.file_path),
   pages: r.pages,
   copies: r.copies,
   paperSize: r.paper_size,
@@ -139,6 +141,7 @@ export const toPrintInsert = (p: PrintRequest) =>
     resident_id: p.residentId,
     resident_name: p.residentName,
     file_name: p.fileName,
+    file_path: p.filePath,
     pages: p.pages,
     copies: p.copies,
     paper_size: p.paperSize,
