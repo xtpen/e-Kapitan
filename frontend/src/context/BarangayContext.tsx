@@ -486,6 +486,8 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   /* ---------- Requests from Supabase (documents, reports, printing, court, hall visits) ---------- */
   const [requestsVersion, setRequestsVersion] = useState(0);
+  /** How many new requests are still being sent (uploads included). */
+  const sendingRef = useRef(0);
   useEffect(() => {
     if (!supabase) return;
     if (!isAuthenticated || currentRole === 'guest') {
@@ -501,6 +503,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     loadRequests(currentRole === 'admin' || currentRole === 'superadmin').then(
       (d) => {
         if (cancelled) return;
+        if (sendingRef.current > 0) return; // a new request is still on its way; the next refresh picks it up
         setDocumentRequests(d.documentRequests);
         setIncidents(d.incidents);
         setPrintRequests(d.printRequests);
@@ -517,6 +520,29 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     // A newly verified resident (now linked to a record) loads again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAuthenticated, currentUser.id, currentRole, currentUser.residentId, requestsVersion]);
+
+  // Staff see new requests, and residents see what staff decided, without refreshing the page.
+  // (Skipped while something is still being sent, so a "Saving…" request isn't replaced mid-way.)
+  useEffect(() => {
+    if (!supabase || !isAuthenticated || currentRole === 'guest') return;
+    let last = Date.now();
+    const refresh = () => {
+      if (document.visibilityState !== 'visible' || Date.now() - last < 20_000) return;
+      last = Date.now();
+      setRequestsVersion((v) => v + 1);
+    };
+    const timer = setInterval(() => {
+      last = 0;
+      refresh();
+    }, 120_000);
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [isAuthenticated, currentRole]);
 
   /** Why a new request didn't go through, in words a resident understands. */
   const sendError = (message: string) => {
@@ -544,7 +570,12 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setList((prev) => prev.filter((x) => x.id !== id));
       addToast(`${what} wasn’t sent`, sendError(message), 'error');
     };
-    Promise.resolve(run()).then(
+    sendingRef.current += 1;
+    Promise.resolve(run())
+      .finally(() => {
+        sendingRef.current -= 1;
+      })
+      .then(
       ({ data, error }) => {
         if (error || data == null) return fail(error?.message ?? '');
         const patch = fill(data);
@@ -589,10 +620,15 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       undo();
       addToast(`${what} wasn’t saved`, friendlyDbError(message), 'error');
     };
-    Promise.resolve(run()).then(
-      ({ error }) => error && fail(error.message),
-      (e: unknown) => fail(e instanceof Error ? e.message : String(e)),
-    );
+    sendingRef.current += 1; // a refresh waits until this is saved
+    Promise.resolve(run())
+      .finally(() => {
+        sendingRef.current -= 1;
+      })
+      .then(
+        ({ error }) => error && fail(error.message),
+        (e: unknown) => fail(e instanceof Error ? e.message : String(e)),
+      );
   };
 
   const signIn = async (email: string, password: string, remember: boolean) => {
@@ -1444,8 +1480,19 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     // Bookings on that day can't go ahead: cancel them and tell the residents why.
     const affected = courtReservations.filter((r) => r.date === date && (r.status === 'pending' || r.status === 'approved'));
     if (affected.length) {
+      const beforeRes = courtReservations;
       setCourtReservations((prev) =>
         prev.map((r) => (affected.some((a) => a.id === r.id) ? { ...r, status: 'cancelled', notes: `Court closed: ${reason}` } : r))
+      );
+      persist(
+        'Cancelling that day’s bookings',
+        () =>
+          supabase!
+            .from('court_reservations')
+            .update({ status: 'cancelled', notes: `Court closed: ${reason}` })
+            .eq('date', date)
+            .in('status', ['pending', 'approved']),
+        () => setCourtReservations(beforeRes),
       );
     }
     logAudit('Closed Court Date', 'Configuration', `Court closed on ${date}: ${reason}. ${affected.length} booking(s) cancelled. Staff: ${currentUser.name}`);
