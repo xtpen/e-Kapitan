@@ -34,23 +34,6 @@
       "port": 5174
     },
     {
-      "name": "frontend-demo",
-      "runtimeExecutable": "npm",
-      "runtimeArgs": [
-        "--prefix",
-        "frontend",
-        "run",
-        "dev",
-        "--",
-        "--mode",
-        "demo",
-        "--port",
-        "5175",
-        "--strictPort"
-      ],
-      "port": 5175
-    },
-    {
       "name": "backend",
       "runtimeExecutable": "npm",
       "runtimeArgs": [

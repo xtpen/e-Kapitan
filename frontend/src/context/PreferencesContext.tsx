@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { MotionConfig } from 'motion/react';
+import { MotionConfig, useReducedMotion } from 'motion/react';
 import { useBarangay } from './BarangayContext';
 import { PREFERENCES_KEY } from './preferencesStorage';
 
@@ -66,15 +66,112 @@ const KEY = PREFERENCES_KEY;
 /** How long a look change takes to settle (matches .theme-anim in index.css). */
 const MORPH_MS = 520;
 
-/** Give the cards, title and bars on screen a temporary view-transition name. */
-const nameMorphTargets = (): HTMLElement[] => {
-  const els = [...document.querySelectorAll<HTMLElement>('main section, main h1, header, nav[aria-label="Main"]')].filter(el => {
-    if (el.closest('[aria-hidden="true"],[inert]')) return false;
+/**
+ * Fixed and sticky bars (top bar, bottom bar) get their own layer for the moment, so they stay on
+ * top of the page's text while it changes instead of text scrolled under them showing through.
+ */
+const nameChrome = (): HTMLElement[] => {
+  const els = [...document.querySelectorAll<HTMLElement>('header, .fixed, .sticky')].filter(el => {
+    if (el.style.viewTransitionName || el.closest('[inert]')) return false;
+    const pos = getComputedStyle(el).position;
+    if (pos !== 'fixed' && pos !== 'sticky') return false;
     const r = el.getBoundingClientRect();
-    return r.width > 0 && r.bottom > 0 && r.top < window.innerHeight;
+    return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight;
   });
-  els.forEach((el, i) => (el.style.viewTransitionName = `morph-${i}`));
+  els.forEach((el, i) => (el.style.viewTransitionName = `lang-bar-${i}`));
   return els;
+};
+
+/** At most this many pieces of text get their own animation; the rest fade with the page. */
+const TEXT_CAP = 240;
+/** The words change in a short wave spreading out from the language switch. */
+const WAVE_MS = 80;
+/** How far each new word starts behind its old one (matches lang-in's delay in index.css). */
+const HANDOFF_MS = 70;
+
+const hasOwnText = (el: Element) =>
+  [...el.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent!.trim() !== '');
+
+/** True when an ancestor that clips (scroll box, carousel) cuts part of this box off. */
+const clipped = (el: HTMLElement, r: DOMRect) => {
+  for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+    const cs = getComputedStyle(p);
+    if (cs.overflowX === 'visible' && cs.overflowY === 'visible') continue;
+    const b = p.getBoundingClientRect();
+    if (r.left < b.left - 1 || r.right > b.right + 1 || r.top < b.top - 1 || r.bottom > b.bottom + 1) return true;
+  }
+  return false;
+};
+
+/**
+ * True when something else is drawn over this text (a card stacked on another, a bar scrolled
+ * over it). Lifted into its own layer it would show through for the moment, so it stays with the page.
+ */
+const covered = (el: HTMLElement, r: DOMRect) => {
+  const y = r.top + r.height / 2;
+  return [r.left + 2, r.left + r.width / 2, r.right - 2].some(x => {
+    const hit = document.elementFromPoint(x, y);
+    return !!hit && !el.contains(hit) && !hit.contains(el);
+  });
+};
+
+interface TextTarget { el: HTMLElement; name: string; text: string; top: number; box: DOMRect }
+
+/**
+ * Language change: every piece of text on screen gets its own view-transition name, so the old
+ * words blur away and the new ones settle in place (index.css, .lang-text), like the text is being
+ * rewritten where it sits. Reads all boxes first, then writes the names, so layout runs once.
+ */
+const nameTextTargets = (): TextTarget[] => {
+  const vh = window.innerHeight;
+  const found: TextTarget[] = [];
+  const taken = new Set<HTMLElement>();
+  for (const node of document.body.querySelectorAll('*')) {
+    if (found.length >= TEXT_CAP) break;
+    if (!(node instanceof HTMLElement) || !hasOwnText(node)) continue;
+    // A run of text that wraps across lines is several boxes and can't be captured as one,
+    // so the block it sits in (the paragraph) is rewritten as a whole instead.
+    let el: HTMLElement | null = node;
+    while (el && el.getClientRects().length > 1 && getComputedStyle(el).display === 'inline') el = el.parentElement;
+    if (!el || el === document.body || taken.has(el) || el.style.viewTransitionName) continue;
+    if (el.closest('[inert],script,style,noscript')) continue;
+    const rects = el.getClientRects();
+    if (rects.length !== 1) continue;
+    const r = rects[0];
+    if (!r.width || !r.height || r.bottom <= 0 || r.top >= vh) continue;
+    if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+    if (clipped(el, r) || covered(el, r)) continue;
+    taken.add(el);
+    found.push({ el, name: `lang-${found.length}`, text: el.textContent ?? '', top: r.top + r.height / 2, box: r });
+  }
+  found.forEach(t => {
+    t.el.style.viewTransitionName = t.name;
+    t.el.style.setProperty('view-transition-class', 'lang-text');
+  });
+  return found;
+};
+
+/**
+ * Per-word timing: unchanged words stay still; changed ones turn over in a wave from the switch.
+ * Each word's new version follows its old one by the same short beat (index.css), whatever its
+ * place in the wave.
+ */
+const textMorphStyle = (targets: TextTarget[], originY: number) => {
+  const vh = window.innerHeight || 1;
+  return targets
+    .map(t => {
+      const sel = (part: 'old' | 'new') => `html.lang-morph::view-transition-${part}(${t.name})`;
+      if ((t.el.textContent ?? '') === t.text) return `${sel('old')}{display:none}${sel('new')}{animation:none}`;
+      // Pin both versions to the edge the text is aligned to (the edge that stays put), so the
+      // words never drift sideways while their box resizes from one language's width to the other's.
+      const now = t.el.getBoundingClientRect();
+      const x = Math.abs(now.left - t.box.left) < 1 ? 'left' : Math.abs(now.right - t.box.right) < 1 ? 'right' : 'center';
+      const y = Math.abs(now.top - t.box.top) < 1 ? 'top' : 'center';
+      const pin = `${sel('old')},${sel('new')}{object-position:${x} ${y}}`;
+      const delay = Math.round(Math.min(1, Math.abs(t.top - originY) / vh) * WAVE_MS);
+      return delay ? `${pin}${sel('old')}{animation-delay:${delay}ms}${sel('new')}{animation-delay:${delay + HANDOFF_MS}ms}` : pin;
+    })
+    .join('');
 };
 
 /** Preferences that change how the whole page looks. */
@@ -127,17 +224,21 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   prefsRef.current = prefs;
   /** True while a view transition is doing the animating, so the color fade stays off. */
   const viaTransition = useRef(false);
+  /** Cleans up the language change in progress (its view-transition names and styles). */
+  const endLangMorph = useRef<(() => void) | null>(null);
 
   /*
    * Morph to the new look instead of cross-fading:
    *   text size, bold text, colors  CSS transitions on <html> (.theme-anim): the root font size,
    *                                 weights and colors glide, and every rem-sized box follows.
-   *   language                      a view transition with the visible cards named, so each card
-   *                                 stretches to its new size while its words swap.
+   *   language                      a view transition: every piece of text on screen is rewritten
+   *                                 in place (index.css, "Language change"); nothing moves.
    * The tapped control is kept under the finger on every frame until the motion settles.
    */
   const repaint = useCallback((key: keyof Preferences | null, update: () => void, anchor?: Element | null) => {
-    const doc = document as Document & { startViewTransition?: (cb: () => void) => { finished: Promise<void> } };
+    const doc = document as Document & {
+      startViewTransition?: (cb: () => void) => { finished: Promise<void>; ready?: Promise<void> };
+    };
     const calm = prefsRef.current.reduceMotion || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const before = anchor?.getBoundingClientRect().top;
     const follow = () => {
@@ -147,17 +248,37 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     };
 
     if (key === 'language' && !calm && doc.startViewTransition && document.visibilityState === 'visible') {
-      const named = nameMorphTargets();
-      viaTransition.current = true;
-      doc
-        .startViewTransition(() => {
-          flushSync(update);
-          follow();
-        })
-        .finished.finally(() => {
-          named.forEach(el => (el.style.viewTransitionName = ''));
-          viaTransition.current = false;
+      // A second tap mid-change: clear the first change's names now, before naming again,
+      // so no name is left on two elements and the first one's cleanup can't strip the second's.
+      endLangMorph.current?.();
+      const named = nameChrome();
+      const texts = nameTextTargets();
+      const originY = before ?? 0;
+      const style = document.createElement('style');
+      const end = () => {
+        if (endLangMorph.current !== end) return;
+        endLangMorph.current = null;
+        named.forEach(el => (el.style.viewTransitionName = ''));
+        texts.forEach(({ el }) => {
+          el.style.viewTransitionName = '';
+          el.style.removeProperty('view-transition-class');
         });
+        style.remove();
+        document.documentElement.classList.remove('lang-morph');
+        viaTransition.current = false;
+      };
+      endLangMorph.current = end;
+      viaTransition.current = true;
+      document.documentElement.classList.add('lang-morph');
+      const vt = doc.startViewTransition(() => {
+        flushSync(update);
+        follow();
+        style.textContent = textMorphStyle(texts, originY);
+        document.head.appendChild(style);
+      });
+      // Skipped (another tap, a resize): the page is already in the new language, nothing to report.
+      vt.ready?.catch(() => {});
+      vt.finished.catch(() => {}).finally(end);
       return;
     }
 
@@ -244,4 +365,13 @@ export const usePreferences = () => {
   const ctx = useContext(PreferencesContext);
   if (!ctx) throw new Error('usePreferences must be used within a PreferencesProvider');
   return ctx;
+};
+
+/**
+ * True when motion should be kept to a minimum: the device asks for it, or Settings → Less movement
+ * is on. Use it for scripted motion (timers, loops, parallax) that CSS and MotionConfig can't reach.
+ */
+export const useLessMotion = () => {
+  const device = useReducedMotion();
+  return !!device || usePreferences().prefs.reduceMotion;
 };

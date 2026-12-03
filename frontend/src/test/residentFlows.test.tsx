@@ -24,7 +24,7 @@ const navButton = (name: RegExp) => screen.getAllByRole('button', { name })[0];
 const enterAs = async (person: RegExp) => {
   const user = userEvent.setup();
   render(<App />);
-  await user.click(screen.getAllByRole('button', { name: /Continue as guest/i })[0]);
+  await user.click(screen.getAllByRole('button', { name: /Continue as guest|Magpatuloy bilang guest/i })[0]);
   // Waits on things that read the same in English and Filipino.
   await user.click((await screen.findAllByRole('button', { name: /^Account$/ }, { timeout: 6000 }))[0]);
   await user.click(await screen.findByRole('button', { name: /^Developer/ }, { timeout: 6000 }));
@@ -103,7 +103,7 @@ describe('guest mode', () => {
   const enterAsGuest = async () => {
     const user = userEvent.setup();
     render(<App />);
-    await user.click(screen.getAllByRole('button', { name: /Continue as guest/i })[0]);
+    await user.click(screen.getAllByRole('button', { name: /Continue as guest|Magpatuloy bilang guest/i })[0]);
     await pageTitle('Welcome');
     return user;
   };

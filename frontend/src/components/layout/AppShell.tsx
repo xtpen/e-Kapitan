@@ -336,7 +336,7 @@ export const AppShell: React.FC<AppShellProps> = ({ groups, bottomNav, notificat
       </header>
 
       {/* Mobile header */}
-      <header className="md:hidden sticky top-0 z-40 h-[68px] bg-navy text-white flex items-center gap-2.5 px-4">
+      <header className="md:hidden sticky top-0 z-40 h-[68px] bg-navy-panel border-b border-navy-panel-line text-white flex items-center gap-2.5 px-4">
         <LogoDisc size="sm" inverse />
         <div className="flex-1 min-w-0">
           <b className="block leading-tight">{mobileBrand?.title ?? 'eKapitan'}</b>

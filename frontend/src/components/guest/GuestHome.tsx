@@ -52,7 +52,7 @@ export const GuestHome: React.FC = () => {
           <button
             type="button"
             onClick={signUp}
-            className="group w-full rounded-card p-4 sm:p-5 flex items-center gap-4 text-left cursor-pointer bg-navy text-white
+            className="group w-full rounded-card p-4 sm:p-5 flex items-center gap-4 text-left cursor-pointer bg-navy-panel border border-navy-panel-line text-white
               transition-[scale,box-shadow] duration-150 ease-out-strong active:scale-[0.99] hover:shadow-float"
           >
             <span aria-hidden="true" className="w-12 h-12 shrink-0 rounded-full grid place-items-center bg-white/15 [&_svg]:w-6 [&_svg]:h-6 [&_svg]:stroke-[1.9]">

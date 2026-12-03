@@ -70,7 +70,7 @@ All accounts live in the database (Supabase). There are no built-in or seed acco
 
 If `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` are missing from `frontend/.env.local`, the app runs on made-up sample data and **nobody can sign in or sign up**: the forms say sign-in isn't set up, and only **Continue as guest** works. A production build without the keys also logs an error in the browser console so whoever deployed it notices.
 
-While building the app (`npm run dev`), open **Account → Developer** (staff: **You → Developer** in the sidebar) and use **Who you are** to look around as a resident or staff member. That page isn't part of the real app. The `frontend-demo` preview (port 5175) always runs in demo mode.
+While building the app (`npm run dev`), open **Account → Developer** (staff: **You → Developer** in the sidebar) and use **Who you are** to look around as a resident or staff member. That page isn't part of the real app.
 
 In sample-data mode, everything you create (requests, reports, bookings) lives in browser memory and **resets when you reload the page**.
 

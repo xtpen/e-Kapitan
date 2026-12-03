@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* dark: follows the app's own Dark mode setting (the .dark class on <html>), not the phone's. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 /*
  * eKapitan design tokens. See docs/DESIGN.md before changing anything here.
  * Owner: ppen. Every color/font/radius used in components must come from this block.
@@ -31,6 +34,11 @@
   /* Navy as text, borders and focus rings (text-navy-ink, border-navy-ink). Same as navy in light;
      in dark it turns into a soft light blue, while bg-navy stays a fill. */
   --color-navy-ink: #12304F;
+  /* Big navy areas (banners, highlight cards, the sign-in side panel, the staff phone header).
+     Same as navy in light; in dark a deep, quiet blue so a large block doesn't glare.
+     Pair with border-navy-panel-line (invisible in light, a faint edge in dark). */
+  --color-navy-panel: #12304F;
+  --color-navy-panel-line: #12304F;
   /* Backdrop behind dialogs, sheets and drawers (bg-scrim/50). */
   --color-scrim: #12304F;
   /* Text on gold fills (accent buttons). Stays dark navy in both themes. */
@@ -121,6 +129,8 @@ html.dark {
   --color-navy-deep: #275A97;
   --color-navy-tint: #1F2A37;
   --color-navy-ink: #C9DBF2;
+  --color-navy-panel: #1A2C42;
+  --color-navy-panel-line: #2A4466;
   --color-on-navy: #DCE6F3;
   --color-scrim: #000000;
   --color-ink: #E7E9EC;
@@ -196,27 +206,51 @@ html.bold-text .font-semibold { font-weight: 700; }
 html.bold-text .font-bold { font-weight: 800; }
 
 /*
- * Language change (PreferencesContext → startViewTransition): the cards, page title, top bar
- * and bottom bar on screen get a view-transition name for the moment, so each one stretches
- * or shrinks to its new size and place while its words swap inside it.
+ * Language change (PreferencesContext → startViewTransition). Nothing on the page moves: each piece
+ * of text on screen is rewritten where it sits. The old words soften, blur and lift away while the
+ * new ones come into focus from just below, the two overlapping so it reads as one word turning
+ * into another rather than one vanishing and the next appearing. The new words arrive in a short
+ * wave from the language switch. Words that read the same in both languages stay perfectly still.
+ * Anything not captured as its own piece (the rest of the page) crossfades on the same clock.
  */
 ::view-transition-group(*) {
-  animation-duration: 440ms;
-  animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+  animation-duration: 360ms;
+  animation-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
 }
-::view-transition-old(*),
-::view-transition-new(*) {
-  animation-duration: 260ms;
-  /* Keep the words their natural size while the box around them morphs. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 280ms;
+  animation-timing-function: ease;
+}
+html.lang-morph::view-transition-old(*.lang-text),
+html.lang-morph::view-transition-new(*.lang-text) {
+  /* Words keep their natural size, centred in their box, and add up where they overlap. */
   height: 100%;
   object-fit: none;
-  object-position: left top;
+  object-position: center;
+  mix-blend-mode: plus-lighter;
+  animation-fill-mode: both;
+  animation-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
 }
-::view-transition-image-pair(*) {
-  overflow: clip;
+html.lang-morph::view-transition-image-pair(*.lang-text) {
+  isolation: isolate;
 }
-::view-transition-new(*) {
-  animation-delay: 60ms;
+/* Old words are mostly gone by the time the new ones start (70ms later), so the two only meet
+   inside the blur: a quick hand-off, not a double exposure. */
+html.lang-morph::view-transition-old(*.lang-text) {
+  animation-name: lang-out;
+  animation-duration: 180ms;
+}
+html.lang-morph::view-transition-new(*.lang-text) {
+  animation-name: lang-in;
+  animation-duration: 340ms;
+  animation-delay: 70ms;
+}
+@keyframes lang-out {
+  to { opacity: 0; filter: blur(3px); transform: translateY(-0.2em); }
+}
+@keyframes lang-in {
+  from { opacity: 0; filter: blur(3px); transform: translateY(0.25em); }
 }
 
 /* Toast time-left bar (layout/ToastContainer.tsx). */
@@ -472,6 +506,16 @@ html.reduce-motion *::after {
     animation: nudge-down 3s ease-in-out 2s infinite;
   }
 
+  /* Scroll cue: the whole cue (words and circle) floats down and back up without stopping —
+     one smooth, continuous wave (ease-in-out, back and forth), no pauses or jolts. */
+  @keyframes cue-nod {
+    from { transform: translateY(0); }
+    to { transform: translateY(6px); }
+  }
+  .cue-nod {
+    animation: cue-nod 1.1s ease-in-out infinite alternate;
+  }
+
   /* Hero: a soft underline draws under "a tap away." after the line has risen in. */
   .reveal .hero-underline {
     transform: scaleX(0);
@@ -493,6 +537,7 @@ html.reduce-motion *::after {
     .float-slow,
     .float-slower,
     .nudge,
+    .cue-nod,
     .panel-stagger > div > * {
       animation: none;
     }

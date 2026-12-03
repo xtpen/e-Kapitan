@@ -439,7 +439,7 @@ const PublicHome = () => (
       </div>
     </div>
     <div className="hidden md:block">
-      <div className="bg-navy pt-16 pb-32">
+      <div className="bg-navy-panel pt-16 pb-32">
         <div className="max-w-[1200px] mx-auto px-6 lg:px-10 grid lg:grid-cols-[1.2fr_1fr] gap-14 items-center">
           <div className="grid gap-4">
             <span className="block h-3 w-32 rounded-full bg-white/15" />
