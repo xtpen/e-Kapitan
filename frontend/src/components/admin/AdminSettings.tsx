@@ -1,8 +1,8 @@
 import React, { useRef } from 'react';
-import { Compass, FlaskConical, Monitor, Moon, RotateCcw, Sun } from 'lucide-react';
+import { Compass, Monitor, Moon, RotateCcw, Sun } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import { usePreferences, type TextSize, type ThemePref } from '../../context/PreferencesContext';
-import { Button, Card, CardHeader, PageHeader, StatusPill, Switch } from '../ui';
+import { Button, Card, CardHeader, PageHeader, Switch } from '../ui';
 import { Choice } from '../resident/kit';
 
 const THEMES: { id: ThemePref; label: string; icon: React.ReactNode }[] = [
@@ -17,14 +17,14 @@ const SIZES: { id: TextSize; label: string; px: number }[] = [
 ];
 
 /**
- * Admin · Settings: how the portal looks on this computer, the guided tour, and (while building
- * the app only) sample data. Saved on this device, shared with the resident settings.
- * Desktop: Display on the left; Accessibility and Guided tour stacked on the right, ending level
- * with it. Developer (dev only) spans the full width below. Phones: one column in that order.
+ * Admin · Settings: how the portal looks on this computer and the guided tour. Saved on this
+ * device, shared with the resident settings. Desktop: Display on the left; Accessibility and Guided
+ * tour stacked on the right, ending level with it. Phones: one column in that order.
+ * Testing tools live on their own page (You → Developer, npm run dev only).
  */
 export const AdminSettings: React.FC = () => {
   const { prefs, setPref, resetPrefs } = usePreferences();
-  const { sampleData, setSampleData, setActiveTab } = useBarangay();
+  const { setActiveTab } = useBarangay();
   const themeRef = useRef<HTMLDivElement>(null);
   const sizeRef = useRef<HTMLDivElement>(null);
 
@@ -122,22 +122,6 @@ export const AdminSettings: React.FC = () => {
             </div>
           </Card>
         </div>
-
-        {/* Only while building the app (npm run dev). Never shows in the real app (npm run build). */}
-        {import.meta.env.DEV && (
-          <Card tone="callout" data-tour="admin-dev" className="lg:col-span-2">
-            <CardHeader title="Developer" action={<StatusPill tone="warning">Dev only</StatusPill>} />
-            <div className="-my-2">
-              <Switch
-                icon={<FlaskConical />}
-                label="Sample data"
-                description="Fills the portal with made-up requests, reports, bookings and announcements. Turn off to see an empty barangay."
-                checked={sampleData}
-                onChange={setSampleData}
-              />
-            </div>
-          </Card>
-        )}
       </div>
     </div>
   );

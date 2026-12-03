@@ -60,22 +60,19 @@ Restart the backend after changing `.env`.
 
 If Gemini is busy, Kap tries the next model in `GEMINI_MODELS` (see `backend/server.ts`), then falls back to the staff answers.
 
-## Demo sign-in
+Ask Kap allows 12 questions per minute from one address (`ASK_LIMIT_PER_MINUTE` in `backend/.env`). If the backend runs behind a proxy or host load balancer, also set `TRUST_PROXY=1` so the limit counts each visitor, not the proxy.
 
-Three seed accounts. Passwords are not checked in the prototype: type anything with 1+ characters.
+## Accounts
 
-| Account | Email | You get |
-|---|---|---|
-| **Resident** | `maria@email.ph` (or any other email, or an 11-digit mobile number starting with `09`) | Resident portal, signed in as Maria |
-| **Admin** | `admin@ekapitan.local` | Admin portal, signed in as Juan Carlos T. Ramos (Barangay Secretary) |
-| **Super admin** | `superadmin@ekapitan.local` | Admin portal plus Users & permissions, signed in as Roberto V. Gomez (Punong Barangay) |
-| no account | **Continue as guest** | Guest mode: the resident app with fewer features |
+All accounts live in the database (Supabase). There are no built-in or seed accounts: residents sign up and staff verify them, and staff are added under **Users & permissions**. Setting up the database and the first super admin is covered in [`supabase/DATABASE_FIXES.md`](supabase/DATABASE_FIXES.md).
 
-Any email containing `superadmin` opens the super admin portal, and any other email containing `admin` opens the admin portal.
+### Without database keys (demo mode)
 
-"Forgot password?" accepts any 6-digit code. Signing up shows the "waiting for verification" message; it does not sign you in.
+If `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` are missing from `frontend/.env.local`, the app runs on made-up sample data and **nobody can sign in or sign up**: the forms say sign-in isn't set up, and only **Continue as guest** works. A production build without the keys also logs an error in the browser console so whoever deployed it notices.
 
-Everything you create (requests, reports, bookings) lives in browser memory and **resets when you reload the page**.
+While building the app (`npm run dev`), open **Account → Developer** (staff: **You → Developer** in the sidebar) and use **Who you are** to look around as a resident or staff member. That page isn't part of the real app. The `frontend-demo` preview (port 5175) always runs in demo mode.
+
+In sample-data mode, everything you create (requests, reports, bookings) lives in browser memory and **resets when you reload the page**.
 
 ## Scripts
 
@@ -158,7 +155,7 @@ e-Kapitan/
 - **Ask Kap's demo answers still mention an old hotline, (02) 8642-1111.** Kap knows the document services, office hours, the staff's Chatbot Knowledge answers, and how to use the app's court booking, reporting, tracking, printing, hall visits and document check (`APP_GUIDES` in `backend/knowledge.ts`). Update those guides if the screens change.
 - **Some sample data still says "Barangay 4A"** (older mock records, verification codes `VER-B4A-…`, legacy screens).
 - **The database is only partly connected.** With the Supabase keys in `frontend/.env.local`, sign-in, sign-up, account checks, resident records, requests (documents, reports, printing, court, hall visits) and public information use Supabase. File uploads go to a private storage bucket. Staff accounts and the audit log are saved too; only the queue (not used by any screen) is still demo data. Without the keys, the whole app runs on demo data. SMS notifications are not built.
-- **[`docs/presentation-guide.md`](docs/presentation-guide.md) describes the old "Role Switcher"**, which no longer exists. Use the demo sign-ins above instead.
+- **[`docs/presentation-guide.md`](docs/presentation-guide.md) describes the old "Role Switcher"**, which no longer exists. Sign in with real accounts, or use Account → Developer → Who you are while building the app.
 
 The full list of open questions is in [`docs/REDESIGN_NOTES.md`](docs/REDESIGN_NOTES.md).
 

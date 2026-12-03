@@ -2,7 +2,7 @@ import React from 'react';
 import { ArrowRight, Clock, FileCheck2, LayoutGrid, Megaphone, MessageCircle, ScanSearch, Sparkles, TriangleAlert } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import { useLanguage, useT } from '../../i18n';
-import { IconCircle, List, ListRow, Page, Section, SectionLink, type IconTone } from '../resident/kit';
+import { IconCircle, List, ListRow, Page, Section, SectionLink, type IconTone, EmptyState } from '../resident/kit';
 import { useGuest } from './access';
 
 /*
@@ -101,7 +101,7 @@ export const GuestHome: React.FC = () => {
         {/* Announcements */}
         <Section flush title={t('From the barangay')} id="guest-news" action={<SectionLink onClick={() => setActiveTab('announcements')}>{t('See all')}</SectionLink>}>
           {news.length === 0 ? (
-            <p className="px-5 pb-5 text-muted">{t('No announcements yet.')}</p>
+            <EmptyState icon={<Megaphone />} title={t('No announcements yet')} sub={t('News from the barangay hall shows up here.')} />
           ) : (
             <List>
               {news.map(a => (

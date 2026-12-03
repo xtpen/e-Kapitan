@@ -22,7 +22,8 @@ export default {
   'In progress': 'Inaasikaso pa',
   'See all': 'Tingnan lahat',
   'From the barangay': 'Mula sa barangay',
-  'No announcements yet.': 'Wala pang anunsyo.',
+  'No announcements yet': 'Wala pang anunsyo',
+  'News from the barangay hall shows up here.': 'Dito lalabas ang balita mula sa barangay hall.',
   'Have a question?': 'May tanong ka?',
   'Ask Kap about papers, fees and hours.': 'Tanungin si Kap tungkol sa papeles, bayad at oras.',
 

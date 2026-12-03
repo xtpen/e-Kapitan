@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { X } from 'lucide-react';
+import { useBackToClose } from '../../lib/backStack';
 import { useBarangay } from '../../context/BarangayContext';
 import { usePreferences } from '../../context/PreferencesContext';
 import { useT } from '../../i18n';
@@ -27,8 +28,6 @@ interface Step {
   text: string;
   only?: 'phone' | 'wide';
 }
-
-const TOUR_ID = 'app';
 
 const STEPS: Step[] = [
   { page: 'home', title: 'Welcome to eKapitan', text: 'A quick look around. It takes less than a minute.' },
@@ -195,6 +194,9 @@ export const GuidedTour: React.FC<{ page: string; ready: boolean; guest?: boolea
     setActiveTab(START);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefs.toursSeen, setPref, setActiveTab, guest, admin]);
+
+  // Back (phone gesture, browser) ends the tour instead of leaving the page.
+  useBackToClose(!!steps, finish);
 
   // Past the last step (e.g. the last items were skipped): end.
   useEffect(() => {

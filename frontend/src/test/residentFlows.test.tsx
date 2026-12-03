@@ -12,43 +12,41 @@ import App from '../App';
 const setPrefs = (p: Record<string, unknown>) =>
   localStorage.setItem('ekapitan:preferences', JSON.stringify({ reduceMotion: true, tour: false, ...p }));
 
-const signIn = async () => {
-  const user = userEvent.setup();
-  render(<App />);
-  await user.click(screen.getAllByRole('button', { name: 'Sign in' })[0]);
-  const dialog = await screen.findByRole('dialog');
-  await user.type(within(dialog).getByLabelText(/^email/i), 'maria@email.ph');
-  await user.type(within(dialog).getByLabelText(/^password/i), 'secret12');
-  await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
-  return user;
-};
-
 /** The current page's title (waits out the page swap and the first-visit skeleton). */
 const pageTitle = (name: string | RegExp) => screen.findByRole('heading', { level: 1, name }, { timeout: 6000 });
 const navButton = (name: RegExp) => screen.getAllByRole('button', { name })[0];
 
-describe('seed accounts', () => {
-  const signInAs = async (email: string) => {
-    const user = userEvent.setup();
-    render(<App />);
-    await user.click(screen.getAllByRole('button', { name: 'Sign in' })[0]);
-    const dialog = await screen.findByRole('dialog');
-    await user.type(within(dialog).getByLabelText(/^email/i), email);
-    await user.type(within(dialog).getByLabelText(/^password/i), 'secret12');
-    await user.click(within(dialog).getByRole('button', { name: 'Sign in' }));
-    return user;
-  };
+/**
+ * Tests run in demo mode (no database), where nobody can sign in. They enter as a guest and use
+ * Account → Developer → Who you are to become a resident or staff member, as a developer would.
+ * The guest tour is marked seen so it doesn't cover the way there.
+ */
+const enterAs = async (person: RegExp) => {
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getAllByRole('button', { name: /Continue as guest/i })[0]);
+  // Waits on things that read the same in English and Filipino.
+  await user.click((await screen.findAllByRole('button', { name: /^Account$/ }, { timeout: 6000 }))[0]);
+  await user.click(await screen.findByRole('button', { name: /^Developer/ }, { timeout: 6000 }));
+  await pageTitle('Developer');
+  await user.click(screen.getByRole('radio', { name: person }));
+  return user;
+};
+const signIn = () => enterAs(/^Verified resident/);
+const signInAs = (role: 'admin' | 'superadmin') => enterAs(role === 'admin' ? /^Admin/ : /^Super admin/);
+
+describe('staff portals', () => {
 
   it('admin gets the admin portal without user management', async () => {
     setPrefs({});
-    await signInAs('admin@ekapitan.local');
+    await signInAs('admin');
     expect(await screen.findAllByRole('button', { name: /Document requests/i }, { timeout: 6000 })).not.toHaveLength(0);
     expect(screen.queryByRole('button', { name: /Users & permissions/ })).not.toBeInTheDocument();
   });
 
   it('admin has sign out, notifications, account and settings in the navigation', async () => {
     setPrefs({});
-    const user = await signInAs('admin@ekapitan.local');
+    const user = await signInAs('admin');
     await screen.findAllByRole('button', { name: /Document requests/i }, { timeout: 6000 });
     expect(screen.getAllByRole('button', { name: /^Sign out$/ }).length).toBeGreaterThan(0);
 
@@ -61,12 +59,16 @@ describe('seed accounts', () => {
 
     await user.click(screen.getAllByRole('button', { name: /^Settings/ })[0]);
     expect(await screen.findByRole('heading', { level: 1, name: 'Settings' }, { timeout: 6000 })).toBeInTheDocument();
+
+    // Testing tools have their own page (npm run dev; tests run in dev mode).
+    await user.click(screen.getAllByRole('button', { name: /^Developer/ })[0]);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Developer' }, { timeout: 6000 })).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: 'Sample data' })).toBeInTheDocument();
   });
 
   it('shows insights on the Overview and builds reports that export', async () => {
     setPrefs({});
-    const user = await signInAs('admin@ekapitan.local');
+    const user = await signInAs('admin');
     expect(await screen.findByText('What stands out', {}, { timeout: 6000 })).toBeInTheDocument();
     expect(screen.getByText('New requests per week')).toBeInTheDocument();
 
@@ -82,14 +84,14 @@ describe('seed accounts', () => {
   });
 
   it('starts the admin tour on the first sign-in', async () => {
-    setPrefs({ tour: true });
-    await signInAs('admin@ekapitan.local');
+    setPrefs({ tour: true, toursSeen: ['guest'] });
+    await signInAs('admin');
     expect(await screen.findByRole('heading', { name: 'Welcome to the admin portal' }, { timeout: 8000 })).toBeInTheDocument();
   });
 
   it('super admin also manages users and permissions', async () => {
     setPrefs({});
-    const user = await signInAs('superadmin@ekapitan.local');
+    const user = await signInAs('superadmin');
     const link = (await screen.findAllByRole('button', { name: /Users & permissions/ }, { timeout: 6000 }))[0];
     await user.click(link);
     expect(await screen.findByRole('heading', { level: 1, name: 'Users & permissions' }, { timeout: 6000 })).toBeInTheDocument();
@@ -279,7 +281,7 @@ describe('resident portal', () => {
   });
 
   it('starts the guided tour on first sign-in', async () => {
-    setPrefs({ tour: true });
+    setPrefs({ tour: true, toursSeen: ['guest'] });
     await signIn();
     expect(await screen.findByRole('heading', { name: 'Welcome to eKapitan' }, { timeout: 6000 })).toBeInTheDocument();
   });

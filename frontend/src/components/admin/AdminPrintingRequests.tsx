@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { FileText, Search } from 'lucide-react';
+import { FileText, Search, SearchX, Printer } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import { FileLink } from './FileLink';
 import { usingSupabase } from '../../lib/supabase';
@@ -16,8 +16,7 @@ import {
   Textarea,
   dateTimeValue,
   formatShortDateTime,
-  printStatus,
-} from '../ui';
+  printStatus, EmptyState } from '../ui';
 
 type Filter = 'active' | 'all' | PrintStatus;
 
@@ -283,10 +282,18 @@ export const AdminPrintingRequests: React.FC = () => {
                 meta: p => `${plural(sheets(p), 'sheet', 'sheets')}, ${p.paperSize} · ${p.referenceNumber}`,
               }}
               empty={
-                <div className="py-6 text-center">
-                  <p className="font-semibold">Nothing here.</p>
-                  <p className="text-meta text-muted mt-1">Try another status or clear the search.</p>
-                </div>
+                <EmptyState
+                  icon={query ? <SearchX /> : <Printer />}
+                  title={query ? 'No print jobs match' : 'No print jobs here'}
+                  hint={query ? 'Check the spelling, or clear the search.' : 'Try another status.'}
+                  action={
+                    (query || filter !== 'active') && (
+                      <Button variant="secondary" size="sm" onClick={() => { setQuery(''); setFilter('active'); }}>
+                        Clear filters
+                      </Button>
+                    )
+                  }
+                />
               }
             />
           </div>

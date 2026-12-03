@@ -25,6 +25,7 @@ export const PARENT: Record<string, string> = {
   account_security: 'account',
   help: 'account',
   notify_settings: 'account',
+  developer: 'account',
   privacy_policy: 'account',
   terms: 'account',
   privacy_notice: 'account',
@@ -67,6 +68,8 @@ export const navMotion = (from: string, to: string): NavMotion => {
 /* History: Back returns to the page you actually came from             */
 /* ------------------------------------------------------------------ */
 
+import { onOverlayEntry } from '../../lib/backStack';
+
 /*
  * Every page you open is also a browser history entry, so the in-app Back, the phone's back
  * button / back gesture and the edge swipe all do the same thing: return to the previous page.
@@ -88,13 +91,17 @@ export const historyPush = (tab: string) => {
   if (trail[index] === tab) return;
   trail = trail.slice(0, index + 1).concat(tab);
   index = trail.length - 1;
-  history.pushState({ ek: true, i: index, tab }, '');
+  // Opened from a sheet or menu: take over its history entry, so Back doesn't land on the closed sheet.
+  if (onOverlayEntry()) history.replaceState({ ek: true, i: index, tab }, '');
+  else history.pushState({ ek: true, i: index, tab }, '');
   backMove = null;
 };
 
 /** The browser moved (back or forward): bring the trail in line. */
 export const historyMoved = (state: { i?: number; tab?: string } | null) => {
   if (!state || typeof state.i !== 'number' || !state.tab) return null;
+  // Same page (a sheet or menu on it was closed with Back): nothing to do here.
+  if (state.i === index && trail[index] === state.tab) return null;
   const goingBack = state.i < index;
   index = state.i;
   trail[index] = state.tab;

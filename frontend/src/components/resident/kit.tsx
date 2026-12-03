@@ -2,6 +2,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ChevronRight, X } from 'lucide-react';
+import { useBackToClose } from '../../lib/backStack';
 import { useT } from '../../i18n';
 
 /*
@@ -221,6 +222,7 @@ export const Sheet: React.FC<{
   const reduce = useReducedMotion();
   const t = useT();
   const titleId = React.useId();
+  useBackToClose(open, onClose);
   React.useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();

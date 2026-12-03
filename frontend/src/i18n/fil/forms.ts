@@ -87,6 +87,7 @@ export default {
   'I agree to share these details with the hall': 'Pumapayag akong ibigay ang mga detalyeng ito sa hall',
   'Only hall staff can see them.': 'Staff lang ng hall ang makakakita nito.',
   'Send request': 'Ipadala ang request',
+  'Sending…': 'Ipinapadala…',
 
   /* Request a document: errors */
   'Enter your full name.': 'Ilagay ang buong pangalan mo.',
@@ -185,4 +186,6 @@ export default {
   'Your question': 'Ang tanong mo',
   'Type your question': 'I-type ang tanong mo',
   Send: 'Ipadala',
+  "You've asked a lot of questions in a short time. Please wait a minute, then ask again.":
+    'Marami ka nang naitanong sa maikling oras. Maghintay ng isang minuto, saka magtanong ulit.',
 } as Record<string, string>;

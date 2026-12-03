@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { CheckCircle2, Circle, Download, IdCard, Search } from 'lucide-react';
+import { CheckCircle2, Circle, Download, IdCard, Search, SearchX, FileText } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import { FileLink } from './FileLink';
 import { usingSupabase } from '../../lib/supabase';
@@ -18,8 +18,7 @@ import {
   documentStatus,
   dateTimeValue,
   formatPeso,
-  formatShortDateTime,
-} from '../ui';
+  formatShortDateTime, EmptyState } from '../ui';
 
 type StatusFilter = 'all' | RequestStatus;
 
@@ -176,6 +175,12 @@ export const AdminDocumentRequests: React.FC = () => {
           <p className="mt-3 text-meta rounded-control bg-warning-bg text-warning-fg px-3 py-2">
             <b className="font-semibold">Note to resident: </b>
             {d.staffNotes}
+          </p>
+        )}
+        {d.residentNote && (
+          <p className="mt-3 text-meta rounded-control bg-info-bg text-info-fg px-3 py-2">
+            <b className="font-semibold">Resident’s note: </b>
+            {d.residentNote}
           </p>
         )}
         {d.status === 'rejected' && d.rejectionReason && (
@@ -417,10 +422,20 @@ export const AdminDocumentRequests: React.FC = () => {
               ]}
               mobile={{ title: d => d.residentName, status: pill, meta: d => `${shortName(d.documentTitle)} · ${d.referenceNumber}` }}
               empty={
-                <div className="py-6 text-center">
-                  <p className="font-semibold">No requests found.</p>
-                  <p className="text-meta text-muted mt-1">Try another status or clear the search.</p>
-                </div>
+                query || status !== 'all' || docType !== 'all' ? (
+                  <EmptyState
+                    icon={<SearchX />}
+                    title="No requests match"
+                    hint="Try another status, or clear the search."
+                    action={
+                      <Button variant="secondary" size="sm" onClick={() => { setQuery(''); setStatus('all'); setDocType('all'); }}>
+                        Clear filters
+                      </Button>
+                    }
+                  />
+                ) : (
+                  <EmptyState icon={<FileText />} title="No document requests yet" hint="Requests residents send show up here." />
+                )
               }
             />
           </div>

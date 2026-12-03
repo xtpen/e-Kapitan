@@ -119,7 +119,6 @@ const SwitchRow: React.FC<{ title?: string; sub?: string; icon?: boolean }> = ({
 
 const Button: React.FC<{ className?: string }> = ({ className = 'w-full' }) => <Bone className={`h-12 rounded-control ${className}`} />;
 
-export const ResidentSkeletonParts = { Page, Title, Card, CardTitle, Row, ListCard, Field, Choices, SwitchRow, Button, Circle, Line };
 
 /* ---------- pages ---------- */
 

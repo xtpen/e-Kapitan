@@ -3,13 +3,10 @@ import {
   Household, 
   DocumentRequest, 
   ServiceItem, 
-  QueueTicket, 
   IncidentReport, 
-  Appointment, 
   Announcement, 
   AuditLog, 
   KnowledgeBaseItem, 
-  PriorityCriteriaConfig,
   DuplicateRecordFlag,
   Official
 } from '../types';
@@ -512,119 +509,6 @@ export const INITIAL_DOCUMENT_REQUESTS: DocumentRequest[] = [
   }
 ];
 
-export const INITIAL_QUEUE: QueueTicket[] = [
-  {
-    id: 'q-101',
-    ticketNumber: 'Q-101',
-    residentName: 'Eduardo Villanueva Reyes Sr.',
-    residentId: 'res-003',
-    serviceTitle: 'Certificate of Residency',
-    documentType: 'certificate_of_residency',
-    priorityScore: 85,
-    priorityFactors: [
-      { factor: 'Senior Citizen', points: 30, description: 'Age 71 years old' },
-      { factor: 'Scheduled Appointment', points: 15, description: 'Booked online for 10:00 AM slot' },
-      { factor: 'Express Service', points: 20, description: 'Single-document express lane' },
-      { factor: 'Wait Time Accrual', points: 20, description: 'Arrived at counter 25 mins ago' }
-    ],
-    isSenior: true,
-    isPWD: false,
-    isPregnant: false,
-    isEmergency: false,
-    hasAppointment: true,
-    status: 'in_service',
-    issuedAt: '2026-09-09 09:35 AM',
-    calledAt: '2026-09-09 09:55 AM',
-    estimatedWaitMinutes: 2,
-    counterNumber: 1
-  },
-  {
-    id: 'q-102',
-    ticketNumber: 'Q-102',
-    residentName: 'Ramonito Bautista Flores',
-    residentId: 'res-006',
-    serviceTitle: 'Medical Endorsement & Assistance',
-    documentType: 'certificate_of_indigency',
-    priorityScore: 80,
-    priorityFactors: [
-      { factor: 'Person with Disability (PWD)', points: 30, description: 'Orthopedic mobility impairment' },
-      { factor: 'Urgent Medical Document', points: 25, description: 'Hospital Malasakit deadline' },
-      { factor: 'Purok Endorsed', points: 10, description: 'Endorsed by Purok 5 Leader' },
-      { factor: 'Wait Time Accrual', points: 15, description: 'Arrived at 09:40 AM' }
-    ],
-    isSenior: false,
-    isPWD: true,
-    isPregnant: false,
-    isEmergency: false,
-    hasAppointment: false,
-    status: 'waiting',
-    issuedAt: '2026-09-09 09:40 AM',
-    estimatedWaitMinutes: 6,
-  },
-  {
-    id: 'q-103',
-    ticketNumber: 'Q-103',
-    residentName: 'Liza Marie Perez',
-    serviceTitle: 'Barangay Clearance (Employment)',
-    documentType: 'barangay_clearance',
-    priorityScore: 45,
-    priorityFactors: [
-      { factor: 'Scheduled Appointment', points: 15, description: 'Confirmed online schedule' },
-      { factor: 'Standard Queue', points: 10, description: 'General citizen lane' },
-      { factor: 'Wait Time Accrual', points: 20, description: 'Waiting for 18 mins' }
-    ],
-    isSenior: false,
-    isPWD: false,
-    isPregnant: false,
-    isEmergency: false,
-    hasAppointment: true,
-    status: 'waiting',
-    issuedAt: '2026-09-09 09:45 AM',
-    estimatedWaitMinutes: 12,
-  },
-  {
-    id: 'q-104',
-    ticketNumber: 'Q-104',
-    residentName: 'Theresa Bernardo Lim',
-    residentId: 'res-005',
-    serviceTitle: 'Business Clearance Inspection Payment',
-    documentType: 'business_clearance',
-    priorityScore: 35,
-    priorityFactors: [
-      { factor: 'Commercial Clearance', points: 15, description: 'Business renewal tier' },
-      { factor: 'Wait Time Accrual', points: 20, description: 'Arrived at 10:05 AM' }
-    ],
-    isSenior: false,
-    isPWD: false,
-    isPregnant: false,
-    isEmergency: false,
-    hasAppointment: false,
-    status: 'waiting',
-    issuedAt: '2026-09-09 10:05 AM',
-    estimatedWaitMinutes: 18,
-  },
-  {
-    id: 'q-105',
-    ticketNumber: 'Q-105',
-    residentName: 'Clarissa Santos (Pregnant)',
-    serviceTitle: 'Health Center Referral Slip',
-    priorityScore: 75,
-    priorityFactors: [
-      { factor: 'Pregnant Resident', points: 25, description: '3rd Trimester Prenatal Check' },
-      { factor: 'Health Priority Lane', points: 30, description: 'Barangay Health Center coordination' },
-      { factor: 'Wait Time Accrual', points: 20, description: 'Arrived at 10:10 AM' }
-    ],
-    isSenior: false,
-    isPWD: false,
-    isPregnant: true,
-    isEmergency: false,
-    hasAppointment: false,
-    status: 'waiting',
-    issuedAt: '2026-09-09 10:10 AM',
-    estimatedWaitMinutes: 8,
-  }
-];
-
 export const INITIAL_INCIDENTS: IncidentReport[] = [
   {
     id: 'inc-004',
@@ -789,44 +673,6 @@ export const INITIAL_ANNOUNCEMENTS: Announcement[] = [
     author: 'Committee on Health & Sanitation',
     isUrgent: false,
     targetPurok: 'All Puroks'
-  }
-];
-
-export const INITIAL_PRIORITY_CRITERIA: PriorityCriteriaConfig[] = [
-  {
-    id: 'crit-senior',
-    name: 'Senior Citizen (60+ years)',
-    description: 'Mandatory priority lane under Expanded Senior Citizens Act (RA 9994)',
-    points: 30,
-    isEnabled: true
-  },
-  {
-    id: 'crit-pwd',
-    name: 'Person with Disability (PWD)',
-    description: 'Priority queue assistance under Magna Carta for Disabled Persons (RA 7277)',
-    points: 30,
-    isEnabled: true
-  },
-  {
-    id: 'crit-pregnant',
-    name: 'Pregnant Resident',
-    description: 'Express assistance lane for expectant mothers',
-    points: 25,
-    isEnabled: true
-  },
-  {
-    id: 'crit-emergency',
-    name: 'Emergency Medical / Disaster Case',
-    description: 'Time-critical medical assistance endorsements (hospital/burial)',
-    points: 50,
-    isEnabled: true
-  },
-  {
-    id: 'crit-appointment',
-    name: 'Confirmed Online Appointment',
-    description: 'Rewarding citizens who pre-booked online to reduce physical congestion',
-    points: 15,
-    isEnabled: true
   }
 ];
 
@@ -1031,15 +877,15 @@ export const ROLE_ACCESS: Record<import('../types').StaffRole, import('../types'
 };
 
 export const INITIAL_PERSONNEL: import('../types').Personnel[] = [
-  { id: 'stf-0', name: 'Roberto V. Gomez', position: 'Punong Barangay', role: 'super_admin', access: ['documents', 'complaints', 'printing', 'court', 'residents', 'management', 'reports', 'users'], email: 'superadmin@ekapitan.local', mobile: '09175550100', status: 'active', lastActive: '2026-09-09 08:30 AM', addedOn: '2020-11-02' },
-  { id: 'stf-1', name: 'Elena Ramos', position: 'Desk Officer and Records Custodian', role: 'records', access: ['documents', 'printing', 'residents', 'complaints'], email: 'elena.ramos@ekapitan.local', mobile: '09175550101', status: 'active', lastActive: '2026-09-09 10:15 AM', addedOn: '2021-06-01' },
-  { id: 'stf-2', name: 'Lourdes P. Bautista', position: 'Records Clerk', role: 'records', access: ['documents', 'printing', 'residents'], email: 'lourdes.bautista@ekapitan.local', mobile: '09175550102', status: 'active', lastActive: '2026-09-09 09:40 AM', addedOn: '2022-01-10' },
-  { id: 'stf-3', name: 'Ramon D. Villanueva', position: 'Front Desk Officer', role: 'desk', access: ['documents', 'complaints', 'printing', 'court'], email: 'ramon.villanueva@ekapitan.local', mobile: '09175550103', status: 'active', lastActive: '2026-09-08 04:55 PM', addedOn: '2023-03-15' },
-  { id: 'stf-4', name: 'Grace M. Lim', position: 'Front Desk Officer', role: 'desk', access: ['documents', 'complaints', 'printing', 'court'], email: 'grace.lim@ekapitan.local', mobile: '09175550104', status: 'on_leave', lastActive: '2026-08-29 03:10 PM', addedOn: '2023-03-15' },
-  { id: 'stf-5', name: 'Danilo Castro', position: 'Tanod Commander', role: 'peace_order', access: ['complaints'], email: 'danilo.castro@ekapitan.local', mobile: '09175550105', status: 'active', lastActive: '2026-09-09 09:15 AM', addedOn: '2020-11-02' },
-  { id: 'stf-6', name: 'Rhea S. Manalo', position: 'Barangay Health Worker', role: 'health', access: ['residents'], email: 'rhea.manalo@ekapitan.local', mobile: '09175550106', status: 'active', lastActive: '2026-09-07 11:20 AM', addedOn: '2024-02-05' },
-  { id: 'stf-7', name: 'Juan Carlos T. Ramos', position: 'Barangay Secretary', role: 'administrator', access: ['documents', 'complaints', 'printing', 'court', 'residents', 'management', 'reports'], email: 'admin@ekapitan.local', mobile: '09175550107', status: 'active', lastActive: '2026-09-09 08:05 AM', addedOn: '2022-07-01' },
-  { id: 'stf-8', name: 'Noel B. Aguilar', position: 'Records Clerk', role: 'records', access: ['documents', 'printing', 'residents'], email: 'noel.aguilar@ekapitan.local', mobile: '09175550108', status: 'deactivated', lastActive: '2025-12-19 05:00 PM', addedOn: '2021-06-01' },
+  { id: 'stf-0', name: 'Roberto V. Gomez', position: 'Punong Barangay', role: 'super_admin', access: ['documents', 'complaints', 'printing', 'court', 'residents', 'management', 'reports', 'users'], email: 'roberto.gomez@example.com', mobile: '09175550100', status: 'active', lastActive: '2026-09-09 08:30 AM', addedOn: '2020-11-02' },
+  { id: 'stf-1', name: 'Elena Ramos', position: 'Desk Officer and Records Custodian', role: 'records', access: ['documents', 'printing', 'residents', 'complaints'], email: 'elena.ramos@example.com', mobile: '09175550101', status: 'active', lastActive: '2026-09-09 10:15 AM', addedOn: '2021-06-01' },
+  { id: 'stf-2', name: 'Lourdes P. Bautista', position: 'Records Clerk', role: 'records', access: ['documents', 'printing', 'residents'], email: 'lourdes.bautista@example.com', mobile: '09175550102', status: 'active', lastActive: '2026-09-09 09:40 AM', addedOn: '2022-01-10' },
+  { id: 'stf-3', name: 'Ramon D. Villanueva', position: 'Front Desk Officer', role: 'desk', access: ['documents', 'complaints', 'printing', 'court'], email: 'ramon.villanueva@example.com', mobile: '09175550103', status: 'active', lastActive: '2026-09-08 04:55 PM', addedOn: '2023-03-15' },
+  { id: 'stf-4', name: 'Grace M. Lim', position: 'Front Desk Officer', role: 'desk', access: ['documents', 'complaints', 'printing', 'court'], email: 'grace.lim@example.com', mobile: '09175550104', status: 'on_leave', lastActive: '2026-08-29 03:10 PM', addedOn: '2023-03-15' },
+  { id: 'stf-5', name: 'Danilo Castro', position: 'Tanod Commander', role: 'peace_order', access: ['complaints'], email: 'danilo.castro@example.com', mobile: '09175550105', status: 'active', lastActive: '2026-09-09 09:15 AM', addedOn: '2020-11-02' },
+  { id: 'stf-6', name: 'Rhea S. Manalo', position: 'Barangay Health Worker', role: 'health', access: ['residents'], email: 'rhea.manalo@example.com', mobile: '09175550106', status: 'active', lastActive: '2026-09-07 11:20 AM', addedOn: '2024-02-05' },
+  { id: 'stf-7', name: 'Juan Carlos T. Ramos', position: 'Barangay Secretary', role: 'administrator', access: ['documents', 'complaints', 'printing', 'court', 'residents', 'management', 'reports'], email: 'juan.ramos@example.com', mobile: '09175550107', status: 'active', lastActive: '2026-09-09 08:05 AM', addedOn: '2022-07-01' },
+  { id: 'stf-8', name: 'Noel B. Aguilar', position: 'Records Clerk', role: 'records', access: ['documents', 'printing', 'residents'], email: 'noel.aguilar@example.com', mobile: '09175550108', status: 'deactivated', lastActive: '2025-12-19 05:00 PM', addedOn: '2021-06-01' },
 ];
 
 /* ---------- Demo population (so the Residents screen can be tried at a realistic size) ---------- */

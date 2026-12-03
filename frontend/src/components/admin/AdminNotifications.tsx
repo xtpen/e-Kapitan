@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { BellOff, CheckCheck, ChevronRight, CircleDot, FileText, Printer, TriangleAlert } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
-import { Button, Card, CardHeader, FilterChips, PageHeader, formatShortDateTime } from '../ui';
+import { Button, Card, CardHeader, FilterChips, PageHeader, formatShortDateTime, EmptyState } from '../ui';
 import { useAdminNotifications, type AdminNotice, type AdminNoticeKind } from './adminNotices';
 
 const KIND: Record<AdminNoticeKind, { icon: React.ReactNode; tone: string; plural: string; tab: string }> = {
@@ -87,15 +87,19 @@ export const AdminNotifications: React.FC = () => {
 
           <Card className="mt-4 !p-0 overflow-hidden">
             {shown.length === 0 ? (
-              <div className="px-5 py-10 text-center grid justify-items-center gap-2">
-                <span className="w-12 h-12 rounded-full bg-surface-muted text-muted grid place-items-center">
-                  <BellOff className="w-6 h-6" strokeWidth={1.8} aria-hidden="true" />
-                </span>
-                <p className="font-semibold text-ink">Nothing here</p>
-                <p className="text-meta text-muted">
-                  {filter === 'all' ? 'New requests, reports and bookings show up here.' : 'Nothing in this group right now. Pick All to see everything.'}
-                </p>
-              </div>
+              <EmptyState
+                className="py-10"
+                icon={<BellOff />}
+                title={filter === 'all' ? 'You’re all caught up' : 'Nothing in this group'}
+                hint={filter === 'all' ? 'New requests, reports and bookings show up here.' : undefined}
+                action={
+                  filter !== 'all' && (
+                    <Button variant="secondary" size="sm" onClick={() => setFilter('all')}>
+                      Show all
+                    </Button>
+                  )
+                }
+              />
             ) : (
               groups.map(g => (
                 <section key={g.key} aria-label={g.label}>

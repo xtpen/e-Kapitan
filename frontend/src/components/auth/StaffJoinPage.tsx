@@ -16,7 +16,7 @@ const isEmail = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
  * See supabase/migrations/008_staff_invites.sql.
  */
 export const StaffJoinPage: React.FC<{ code: string }> = ({ code }) => {
-  const [invite, setInvite] = useState<InviteCheck | 'loading'>('loading');
+  const [invite, setInvite] = useState<InviteCheck | 'loading' | 'offline'>('loading');
   const [signedInAs, setSignedInAs] = useState<string | null>(null);
   const [mode, setMode] = useState<'new' | 'existing'>('new');
   const [name, setName] = useState('');
@@ -27,10 +27,13 @@ export const StaffJoinPage: React.FC<{ code: string }> = ({ code }) => {
   const [checkEmail, setCheckEmail] = useState(false);
 
   useEffect(() => {
-    checkInvite(code).then(i => {
-      setInvite(i);
-      if (i) setName(i.staffName);
-    });
+    checkInvite(code).then(
+      i => {
+        setInvite(i);
+        if (i) setName(i.staffName);
+      },
+      () => setInvite('offline'),
+    );
     supabase?.auth.getSession().then(({ data }) => setSignedInAs(data.session?.user.email ?? null));
   }, [code]);
 
@@ -89,6 +92,22 @@ export const StaffJoinPage: React.FC<{ code: string }> = ({ code }) => {
   );
 
   if (invite === 'loading') return shell(<p className="text-muted">Checking your invite…</p>);
+
+  if (invite === 'offline')
+    return shell(
+      <>
+        <div className="flex items-start gap-3">
+          <CircleAlert className="w-6 h-6 shrink-0 text-warning-fg" aria-hidden="true" />
+          <div>
+            <h1 className="text-h3 font-semibold text-ink">Can’t check the invite right now</h1>
+            <p className="text-meta text-muted mt-1">Check your internet connection, then try again. Your link still works.</p>
+          </div>
+        </div>
+        <Button variant="secondary" fullWidth className="mt-5" onClick={() => window.location.reload()}>
+          Try again
+        </Button>
+      </>,
+    );
 
   if (!invite || invite.status !== 'ok') {
     const why = !invite

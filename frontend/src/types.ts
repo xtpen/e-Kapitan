@@ -1,4 +1,4 @@
-/** Seed accounts: resident, admin, super admin. Guest is browsing without an account. */
+/** Account roles: resident, admin, super admin. Guest is browsing without an account. */
 export type UserRole = 'citizen' | 'admin' | 'superadmin' | 'guest';
 
 export interface UserProfile {
@@ -120,6 +120,8 @@ export interface DocumentRequest {
   assignedStaffId?: string;
   assignedStaffName?: string;
   staffNotes?: string;
+  /** What the resident wrote when they fixed and resent a returned request. */
+  residentNote?: string;
   verificationCode: string; // Hash for QR verification
   rejectionReason?: string;
   requirementsSubmitted: {
@@ -143,34 +145,6 @@ export interface ServiceItem {
   requirements: string[];
   validityMonths: number;
   availableOnline: boolean;
-}
-
-export type QueueStatus = 'waiting' | 'called' | 'in_service' | 'completed' | 'no_show';
-
-export interface QueueTicket {
-  id: string;
-  ticketNumber: string; // e.g. "Q-104"
-  residentName: string;
-  residentId?: string;
-  serviceTitle: string;
-  documentType?: DocumentType;
-  priorityScore: number; // 0 - 100
-  priorityFactors: {
-    factor: string;
-    points: number;
-    description: string;
-  }[];
-  isSenior: boolean;
-  isPWD: boolean;
-  isPregnant: boolean;
-  isEmergency: boolean;
-  hasAppointment: boolean;
-  status: QueueStatus;
-  issuedAt: string;
-  calledAt?: string;
-  completedAt?: string;
-  estimatedWaitMinutes: number;
-  counterNumber?: number;
 }
 
 export type IncidentCategory = 
@@ -331,12 +305,4 @@ export interface KnowledgeBaseItem {
   answer: string;
   keywords: string[];
   lastUpdated: string;
-}
-
-export interface PriorityCriteriaConfig {
-  id: string;
-  name: string;
-  description: string;
-  points: number;
-  isEnabled: boolean;
 }

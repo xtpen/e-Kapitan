@@ -100,4 +100,8 @@ export default {
   /* Services */
   'Needs a free account': 'Kailangan ng libreng account',
   'Needs an account': 'Kailangan ng account',
+  /* Tracking */
+  'Checking…': 'Tinitingnan…',
+  'We can’t reach the barangay right now': 'Hindi maabot ang barangay ngayon',
+  'Check your internet connection, then try again.': 'Tingnan ang internet, saka subukan ulit.',
 };

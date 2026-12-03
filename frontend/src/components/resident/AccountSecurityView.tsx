@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ChevronDown, KeyRound, LockKeyhole, MonitorSmartphone, ShieldCheck } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import { useT } from '../../i18n';
-import { Button, Expand, Field, Input, PasswordInput, StatusPill, Switch } from '../ui';
+import { Button, Expand, Field, Input, PasswordInput, StatusPill, Switch, useInstantErrors } from '../ui';
 import { FormActions, IconCircle, List, ListRow, Page, PageTitle, Section } from './kit';
 
 const digits = (v: string) => v.replace(/\D/g, '');
@@ -74,18 +74,24 @@ export const AccountSecurityView: React.FC = () => {
     setPwErrors({});
   };
 
-  const changePassword = (e: React.FormEvent) => {
-    e.preventDefault();
+  const checkPw = () => {
     const errs: typeof pwErrors = {};
     if (!currentPw) errs.current = t('Enter your current password.');
     if (newPw.length < 8) errs.next = t('Use at least 8 characters.');
     else if (newPw === currentPw) errs.next = t('Use a different password from your current one.');
     if (confirmPw !== newPw) errs.confirm = t('The passwords do not match.');
+    return errs;
+  };
+  useInstantErrors({ current: currentPw, next: newPw, confirm: confirmPw }, checkPw, setPwErrors);
+
+  const changePassword = (e: React.FormEvent) => {
+    e.preventDefault();
+    const errs = checkPw();
     setPwErrors(errs);
     if (Object.keys(errs).length) return;
     resetChange();
     setOpen(null);
-    addToast(t('Password changed'), t('Use your new password the next time you sign in.'), 'success');
+    addToast(t('Password changed'), t('Use it next time you sign in.'), 'success');
   };
 
   /* Forgot password */
@@ -93,6 +99,13 @@ export const AccountSecurityView: React.FC = () => {
   const [code, setCode] = useState('');
   const [resetPw, setResetPw] = useState('');
   const [resetErrors, setResetErrors] = useState<{ code?: string; next?: string }>({});
+  const checkReset = () => {
+    const errs: typeof resetErrors = {};
+    if (!/^\d{6}$/.test(code.trim())) errs.code = t('Enter the 6-digit code from your messages.');
+    if (resetPw.length < 8) errs.next = t('Use at least 8 characters.');
+    return errs;
+  };
+  useInstantErrors({ code, next: resetPw }, checkReset, setResetErrors);
 
   const resetForgot = () => {
     setCodeSent(false);
@@ -103,19 +116,17 @@ export const AccountSecurityView: React.FC = () => {
 
   const sendCode = () => {
     setCodeSent(true);
-    addToast(t('Code sent'), t('Check your messages on {mobile}.', { mobile: maskMobile(mobileNow) }), 'info');
+    addToast(t('Code sent'), t('Sent to {mobile}.', { mobile: maskMobile(mobileNow) }), 'info');
   };
 
   const setNewPassword = (e: React.FormEvent) => {
     e.preventDefault();
-    const errs: typeof resetErrors = {};
-    if (!/^\d{6}$/.test(code.trim())) errs.code = t('Enter the 6-digit code from your messages.');
-    if (resetPw.length < 8) errs.next = t('Use at least 8 characters.');
+    const errs = checkReset();
     setResetErrors(errs);
     if (Object.keys(errs).length) return;
     resetForgot();
     setOpen(null);
-    addToast(t('Password changed'), t('Use your new password the next time you sign in.'), 'success');
+    addToast(t('Password changed'), t('Use it next time you sign in.'), 'success');
   };
 
   /* Privacy */
@@ -232,7 +243,7 @@ export const AccountSecurityView: React.FC = () => {
           />
         </List>
         <div className="px-4 sm:px-5 pb-4 sm:pb-5 pt-1">
-          <Button variant="outline" size="sm" onClick={() => addToast(t('Signed out'), t('Your other devices are signed out.'), 'success')}>
+          <Button variant="outline" size="sm" onClick={() => addToast(t('Signed out'), t('Other devices are signed out.'), 'success')}>
             {t('Sign out of other devices')}
           </Button>
         </div>

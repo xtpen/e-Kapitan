@@ -192,7 +192,7 @@ Legend: **Decide** = the team needs to choose · **Confirm** = we guessed or too
 
 ## For Admin teammates (ready to use)
 
-- **Log in as admin:** any email containing "admin", any password. The Admin nav, top bar and mobile nav are done (`components/admin/adminNav.tsx`). Replace your tab's component in `App.tsx` (search for `admin_`).
+- **See the admin side:** sign in with a staff account, or in `npm run dev` open You/Account → Developer → Who you are → Admin. The Admin nav, top bar and mobile nav are done (`components/admin/adminNav.tsx`). Replace your tab's component in `App.tsx` (search for `admin_`).
 
 These data functions already exist in `BarangayContext`, so the Admin screens don't need new ones:
 

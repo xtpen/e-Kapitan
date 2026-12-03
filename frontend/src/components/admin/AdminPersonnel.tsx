@@ -22,6 +22,7 @@ import {
   formatShortDateTime,
   type Tone,
   AttentionPanel,
+  useInstantErrors,
 } from '../ui';
 
 type Filter = 'active' | 'on_leave' | 'deactivated' | 'all';
@@ -143,7 +144,7 @@ export const AdminPersonnel: React.FC = () => {
     setPanel('edit');
   };
 
-  const validate = (editing?: Personnel) => {
+  const check = (editing?: Personnel) => {
     const e: Record<string, string> = {};
     if (form.name.trim().split(/\s+/).length < 2) e.name = 'Enter the first and last name.';
     if (!form.position.trim()) e.position = 'Enter their position, e.g. Records Clerk.';
@@ -158,9 +159,15 @@ export const AdminPersonnel: React.FC = () => {
     if (form.access.length === 0) e.access = 'Tick at least one, or deactivate the account instead.';
     if (editing && isLastAdmin(editing) && (form.role !== 'super_admin' || !form.access.includes('users')))
       e.role = 'This is the only active super administrator. Make someone else a super administrator first.';
+    return e;
+  };
+  const validate = (editing?: Personnel) => {
+    const e = check(editing);
     setErrors(e);
     return Object.keys(e).length === 0;
   };
+  // Mistakes show as staff type (after a pause) and clear as soon as they're fixed.
+  useInstantErrors(form, () => check(panel === 'edit' ? selected : undefined), setErrors);
 
   const save = () => {
     const data = {
@@ -263,8 +270,8 @@ export const AdminPersonnel: React.FC = () => {
                   icon={<Copy className="w-4 h-4" aria-hidden="true" />}
                   onClick={() =>
                     navigator.clipboard.writeText(inviteLink(staffInvites[p.id].code)).then(
-                      () => addToast('Link copied', 'Paste it in a message to them.', 'success'),
-                      () => addToast('Couldn’t copy', 'Select the link and copy it yourself.', 'warning'),
+                      () => addToast('Link copied', 'Paste it in a message.', 'success'),
+                      () => addToast('Couldn’t copy', 'Select the link and copy it.', 'warning'),
                     )
                   }
                 >

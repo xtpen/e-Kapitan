@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CalendarX2 } from 'lucide-react';
+import { CalendarX2, CheckCheck } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import type { CourtReservation } from '../../types';
 import {
@@ -14,8 +14,7 @@ import {
   dateTimeValue,
   formatShortDateTime,
   toISODate,
-  type DayState,
-} from '../ui';
+  type DayState, EmptyState } from '../ui';
 
 const parseISO = (iso: string) => new Date(`${iso}T00:00:00`);
 const shortDay = (iso: string) => parseISO(iso).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
@@ -60,7 +59,6 @@ export const AdminCourtReservations: React.FC = () => {
     courtReservations.filter(r => r.date === iso && active(r)).sort((a, b) => startHour(a.slotId) - startHour(b.slotId));
   const closure = (iso: string) => courtClosures.find(c => c.date === iso);
   const slotShort = (id: string) => courtSlots.find(s => s.id === id)?.short ?? id;
-  const slotLabel = (id: string) => courtSlots.find(s => s.id === id)?.label ?? id;
 
   // First come, first served: the earliest request is reviewed first.
   const pending = courtReservations
@@ -110,7 +108,7 @@ export const AdminCourtReservations: React.FC = () => {
       />
       {pending.length > 1 && <p className="text-meta text-muted -mt-1 mb-1">First come, first served: the oldest request is on top.</p>}
       {pending.length === 0 ? (
-        <p className="text-meta text-muted">Nothing to approve right now. New requests show up here.</p>
+        <EmptyState compact icon={<CheckCheck />} title="Nothing to approve" hint="New booking requests show up here." />
       ) : (
         <ol>
           {pending.map((r, i) => (

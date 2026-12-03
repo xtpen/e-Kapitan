@@ -58,8 +58,10 @@ export async function loadPersonnel(canManage: boolean): Promise<Personnel[]> {
 /** The signed-in staff member's own row: which areas they may open. */
 export async function loadMyAccess(userId: string): Promise<AccessArea[] | null> {
   if (!supabase) return null;
-  const { data } = await supabase.from('personnel').select('access, status').eq('profile_id', userId).maybeSingle();
-  if (!data) return null;
+  const { data, error } = await supabase.from('personnel').select('access, status').eq('profile_id', userId).maybeSingle();
+  if (error) throw new Error(error.message);
+  // No staff record: the database gives an admin nothing until a super admin sets their access.
+  if (!data) return [];
   return data.status === 'active' ? (data.access as AccessArea[]) : [];
 }
 
@@ -97,7 +99,9 @@ export type InviteCheck = { staffName: string; position: string; status: 'ok' | 
 /** What the join page shows: who the invite is for, and whether it still works. */
 export async function checkInvite(code: string): Promise<InviteCheck> {
   if (!supabase) return null;
-  const { data } = await supabase.rpc('check_staff_invite', { invite_code: code });
+  const { data, error } = await supabase.rpc('check_staff_invite', { invite_code: code });
+  // A connection problem is not a wrong link: let the page say so.
+  if (error) throw new Error(error.message);
   const row = (data as Row[] | null)?.[0];
   return row ? { staffName: row.staff_name, position: row.position, status: row.status } : null;
 }

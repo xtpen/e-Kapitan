@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { isMobile, normalizeMobile } from '../../lib/phone';
+import { usingSupabase } from '../../lib/supabase';
 import {
   CheckCircle2,
   ChevronDown,
@@ -35,6 +36,7 @@ import {
   formatShortDateTime,
   incidentStatus,
   todayISO,
+  useInstantErrors,
 } from '../ui';
 import { Choice, EmptyState, FormActions, IconCircle, List, ListRow, Page, PageTitle, Section } from './kit';
 import { useGuest } from '../guest/access';
@@ -89,6 +91,7 @@ export const ComplaintsView: React.FC = () => {
   const [anonymous, setAnonymous] = useState(false);
   const [consent, setConsent] = useState(false);
   const [errors, setErrors] = useState<Errors>({});
+  const instant = useInstantErrors({ date, location, description, files, consent, mobile: guestMobile }, () => validate(), setErrors);
   const [justFiled, setJustFiled] = useState<IncidentReport | null>(null);
   // The tracking number arrives from the database a moment after sending ("Saving…" until then).
   const filedRef = justFiled ? (incidents.find(i => i.id === justFiled.id)?.referenceNumber ?? justFiled.referenceNumber) : '';
@@ -100,8 +103,10 @@ export const ComplaintsView: React.FC = () => {
   const [openId, setOpenId] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
 
+  // Connected: the database only sends a resident their own reports (anonymous ones included).
+  // Demo mode and guests: the reports filed on this visit, plus a demo resident's named ones.
   const myReports = incidents
-    .filter(i => (!isGuest && i.reporterName === currentUser.name) || myAnonymousIds.includes(i.id))
+    .filter(i => (usingSupabase && !isGuest) || (!isGuest && i.reporterName === currentUser.name) || myAnonymousIds.includes(i.id))
     .sort((a, b) => dateTimeValue(b.submittedAt) - dateTimeValue(a.submittedAt));
 
   const validate = (): Errors => {
@@ -141,6 +146,7 @@ export const ComplaintsView: React.FC = () => {
     if (anonymous || isGuest) setMyAnonymousIds(ids => [created.id, ...ids]);
     setJustFiled(created);
     setOpenId(created.id);
+    instant.reset();
     setLocation('');
     setDescription('');
     setFiles([]);

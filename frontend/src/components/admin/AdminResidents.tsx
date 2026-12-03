@@ -19,6 +19,7 @@ import {
   formatShortDateTime,
   type Tone,
   AttentionPanel,
+  useInstantErrors,
 } from '../ui';
 import { PUROKS } from '../../data/reference';
 import { useAccounts } from './accountsStore';
@@ -196,7 +197,7 @@ export const AdminResidents: React.FC = () => {
     setPanel('edit');
   };
 
-  const validate = (adding: boolean) => {
+  const check = (adding: boolean) => {
     const e: Record<string, string> = {};
     if (adding) {
       if (!form.firstName.trim()) e.firstName = 'Enter the first name.';
@@ -206,9 +207,15 @@ export const AdminResidents: React.FC = () => {
     }
     if (form.address.trim().length < 3) e.address = 'Enter the house number and street.';
     if (form.contactNumber && !isMobile(form.contactNumber)) e.contactNumber = 'Use an 11-digit number that starts with 09, or leave it blank.';
+    return e;
+  };
+  const validate = (adding: boolean) => {
+    const e = check(adding);
     setErrors(e);
     return Object.keys(e).length === 0;
   };
+  // Mistakes show as staff type (after a pause) and clear as soon as they're fixed.
+  useInstantErrors(form, () => check(panel === 'add'), setErrors);
 
   const saveAdd = () => {
     if (!validate(true)) return;

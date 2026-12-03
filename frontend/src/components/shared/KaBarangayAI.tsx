@@ -13,6 +13,9 @@ interface ChatMessage {
 
 const WELCOME = "Hi! I'm **Kap**. Ask me about papers, fees or office hours. English or Tagalog is fine.";
 
+/** When someone asks very many questions in a minute (the server's limit). */
+const SLOW_DOWN_REPLY = "You've asked a lot of questions in a short time. Please wait a minute, then ask again.";
+
 /** Used when the assistant service can't be reached. Only facts already stated elsewhere in the app. */
 const OFFLINE_REPLY =
   "**I can't connect right now. Here are the basics:**\n\n" +
@@ -82,12 +85,14 @@ export const KaBarangayAI: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: query, chatHistory: messages.map(m => ({ role: m.sender, content: m.text })) }),
       });
+      if (res.status === 429) throw Object.assign(new Error('Too many questions'), { slowDown: true });
       if (!res.ok) throw new Error(`AI assistant returned ${res.status}`);
       const data = await res.json();
       reply = { id: `bot-${Date.now()}`, sender: 'assistant', text: data.reply, time: now(), source: data.source };
     } catch (err) {
       console.warn('AI assistant unreachable, using the offline answer.', err);
-      reply = { id: `bot-${Date.now()}`, sender: 'assistant', text: OFFLINE_REPLY, time: now(), source: 'knowledge-base' };
+      const text = (err as { slowDown?: boolean })?.slowDown ? SLOW_DOWN_REPLY : OFFLINE_REPLY;
+      reply = { id: `bot-${Date.now()}`, sender: 'assistant', text, time: now(), source: 'knowledge-base' };
     }
     setMessages(prev => [...prev, reply]);
     setLoading(false);
@@ -97,7 +102,7 @@ export const KaBarangayAI: React.FC = () => {
   const showSuggestions = messages.length === 1 && !loading;
 
   /** Fixed texts (welcome, offline reply, suggested questions) are shown in the chosen language; the text kept in history and sent to the API stays in English. */
-  const displayText = (m: ChatMessage) => (m.text === WELCOME || m.text === OFFLINE_REPLY || (m.sender === 'user' && SUGGESTED.includes(m.text)) ? t(m.text) : m.text);
+  const displayText = (m: ChatMessage) => (m.text === WELCOME || m.text === OFFLINE_REPLY || m.text === SLOW_DOWN_REPLY || (m.sender === 'user' && SUGGESTED.includes(m.text)) ? t(m.text) : m.text);
 
   return (
     <Page>

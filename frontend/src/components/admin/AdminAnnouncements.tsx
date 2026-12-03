@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import { Megaphone } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import type { Announcement } from '../../types';
-import { Button, Card, CardHeader, Checkbox, Field, FilterChips, Input, PageHeader, Select, StatusPill, Textarea, type Tone } from '../ui';
+import { Button, Card, CardHeader, Checkbox, Field, FilterChips, Input, PageHeader, Select, StatusPill, Textarea, type Tone, EmptyState, useInstantErrors } from '../ui';
 import { PUROKS } from '../../data/reference';
 
 type Category = Announcement['category'];
@@ -74,11 +74,18 @@ export const AdminAnnouncements: React.FC = () => {
     setComposing(false);
   };
 
-  const post = (e: React.FormEvent) => {
-    e.preventDefault();
+  const check = () => {
     const err: Record<string, string> = {};
     if (form.title.trim().length < 5) err.title = 'Enter a short title residents will understand.';
     if (form.content.trim().length < 20) err.content = 'Write the details: what, when, where, and what residents should do.';
+    return err;
+  };
+  // Mistakes show as staff type (after a pause) and clear as soon as they're fixed.
+  useInstantErrors(form, () => check(), setErrors);
+
+  const post = (e: React.FormEvent) => {
+    e.preventDefault();
+    const err = check();
     setErrors(err);
     if (Object.keys(err).length) return;
     createAnnouncement({
@@ -206,10 +213,18 @@ export const AdminAnnouncements: React.FC = () => {
             chips={chips}
           />
           {shown.length === 0 ? (
-            <div className="py-6 text-center">
-              <p className="font-semibold">Nothing posted here yet.</p>
-              <p className="text-meta text-muted mt-1">Choose another category, or post a new announcement.</p>
-            </div>
+            <EmptyState
+              icon={<Megaphone />}
+              title="Nothing posted here yet"
+              hint={filter === 'all' ? 'Announcements you post show on residents’ home page.' : 'Choose another category, or post a new one.'}
+              action={
+                filter !== 'all' && (
+                  <Button variant="secondary" size="sm" onClick={() => setFilter('all')}>
+                    Show all
+                  </Button>
+                )
+              }
+            />
           ) : (
             <ul className="mt-3 divide-y divide-line-soft">
               {shown.slice(0, limit).map(a => {

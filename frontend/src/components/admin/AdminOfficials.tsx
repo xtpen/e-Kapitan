@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import { AlertTriangle, Check, UserPlus, X } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import type { Official } from '../../types';
-import { AttentionPanel, Button, Card, DataTable, Field, FilterChips, Input, PageHeader, Select, StatusPill, initialsOf, type Tone } from '../ui';
+import { AttentionPanel, Button, Card, DataTable, Field, FilterChips, Input, PageHeader, Select, StatusPill, initialsOf, type Tone, useInstantErrors } from '../ui';
 
 type Filter = 'current' | 'former' | 'all';
 type Panel = 'detail' | 'edit' | 'add';
@@ -53,13 +53,20 @@ export const AdminOfficials: React.FC = () => {
     show();
   };
 
-  const save = () => {
+  const check = () => {
     const e: Record<string, string> = {};
     if (form.name.trim().split(/\s+/).length < 2) e.name = 'Enter the full name, e.g. "Hon. Maria T. Santos".';
     if (!form.committee.trim()) e.committee = 'Enter the committee or office, e.g. "Committee on Health".';
     const otherCaptain = captains.find(c => c.id !== (panel === 'edit' ? selected?.id : undefined));
     if (form.position === 'Barangay Captain' && form.status === 'Active (Incumbent)' && otherCaptain)
       e.position = `${otherCaptain.name} is the barangay captain in office. Mark them as former first.`;
+    return e;
+  };
+  // Mistakes show as staff type (after a pause) and clear as soon as they're fixed.
+  useInstantErrors(form, () => check(), setErrors);
+
+  const save = () => {
+    const e = check();
     setErrors(e);
     if (Object.keys(e).length) return;
     const data = { ...form, name: form.name.trim(), committee: form.committee.trim(), contactDetails: form.contactDetails.trim() };

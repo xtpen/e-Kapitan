@@ -46,6 +46,7 @@ export const fromDocument = (r: Row): DocumentRequest => ({
   assignedStaffId: opt(r.assigned_staff_id),
   assignedStaffName: opt(r.assigned_staff_name),
   staffNotes: opt(r.staff_notes),
+  residentNote: opt(r.resident_note),
   verificationCode: r.verification_code,
   rejectionReason: opt(r.rejection_reason),
   requirementsSubmitted: Array.isArray(r.requirements_submitted) ? r.requirements_submitted : [],
@@ -89,7 +90,6 @@ export const fromIncident = (r: Row): IncidentReport => ({
   statusHistory: Array.isArray(r.status_history) ? r.status_history : [],
   assignedTo: opt(r.assigned_to),
   assignedRole: opt(r.assigned_role),
-  internalNotes: opt(r.internal_notes),
   resolutionSummary: opt(r.resolution_summary),
   submittedAt: r.submitted_at,
   attachmentPaths: Array.isArray(r.attachment_paths) ? r.attachment_paths : [],
@@ -196,6 +196,8 @@ export const toAppointmentInsert = (a: Appointment) =>
 /* ---------- Loading ---------- */
 
 export interface Requests {
+  /** Tables that couldn't be loaded (shown to the person, never silently empty). */
+  failed: string[];
   documentRequests: DocumentRequest[];
   incidents: IncidentReport[];
   printRequests: PrintRequest[];
@@ -211,13 +213,16 @@ const toISODate = (d: Date) => d.toLocaleDateString('en-CA');
  * without names, so the calendars can grey them out.
  */
 export async function loadRequests(isStaff: boolean): Promise<Requests> {
-  if (!supabase) return { documentRequests: [], incidents: [], printRequests: [], courtReservations: [], appointments: [] };
+  if (!supabase) return { failed: [], documentRequests: [], incidents: [], printRequests: [], courtReservations: [], appointments: [] };
   const db = supabase;
+  const failed: string[] = [];
   const read = async <T,>(table: string, map: (r: Row) => T, orderBy = 'submitted_at'): Promise<T[]> => {
-    const { data, error } = await db.from(table).select('*').order(orderBy, { ascending: false }).limit(1000);
+    // The id as a tie-breaker keeps the order stable when two rows share a time.
+    const { data, error } = await db.from(table).select('*').order(orderBy, { ascending: false }).order('id').limit(1000);
     if (error) {
-      // A table that isn't there yet (migration not run) shouldn't break the rest.
+      // One table failing (or a migration not run yet) shouldn't break the rest, but the person is told.
       console.warn(`Could not load ${table}:`, error.message);
+      failed.push(table);
       return [];
     }
     return (data ?? []).map(map);
@@ -230,7 +235,19 @@ export async function loadRequests(isStaff: boolean): Promise<Requests> {
     read('court_reservations', fromCourt),
     read('appointments', fromAppointment),
   ]);
-  if (isStaff) return { documentRequests, incidents, printRequests, courtReservations: courts, appointments };
+  if (isStaff) {
+    // Private staff notes on reports live in their own staff-only table (migrations/011). Staff
+    // without "complaints" access get no rows back, which is right.
+    const { data: notes, error } = await db.from('incident_report_notes').select('report_id, note');
+    if (!error) {
+      const byReport = new Map((notes ?? []).map((n: Row) => [n.report_id as string, n.note as string]));
+      incidents.forEach(i => {
+        const note = byReport.get(i.id);
+        if (note) i.internalNotes = note;
+      });
+    }
+    return { failed, documentRequests, incidents, printRequests, courtReservations: courts, appointments };
+  }
 
   // Residents: add other people's bookings as nameless "taken" entries.
   const from = toISODate(new Date());
@@ -250,7 +267,7 @@ export async function loadRequests(isStaff: boolean): Promise<Requests> {
     .filter(t => !mine(t.date, t.time_slot, myHall))
     .map(t => ({ id: `taken-${t.date}-${t.time_slot}`, referenceNumber: '', residentId: '', residentName: '', contactNumber: '', serviceTitle: '', date: t.date, timeSlot: t.time_slot, status: 'confirmed' as const }));
 
-  return { documentRequests, incidents, printRequests, courtReservations: [...courts, ...takenCourt], appointments: [...appointments, ...takenHall] };
+  return { failed, documentRequests, incidents, printRequests, courtReservations: [...courts, ...takenCourt], appointments: [...appointments, ...takenHall] };
 }
 
 /** True for the nameless "taken" entries above (never shown as someone's request). */
@@ -262,8 +279,9 @@ export const isTakenPlaceholder = (id: string) => id.startsWith('taken-');
 export async function trackReport(ref: string): Promise<IncidentReport | null> {
   if (!supabase) return null;
   const { data, error } = await supabase.rpc('track_report', { ref: ref.trim().toUpperCase() });
+  if (error) throw new Error(error.message);
   const r = (data as Row[] | null)?.[0];
-  if (error || !r) return null;
+  if (!r) return null;
   return {
     id: `tracked-${r.reference_number}`,
     referenceNumber: r.reference_number,
@@ -282,12 +300,40 @@ export async function trackReport(ref: string): Promise<IncidentReport | null> {
   };
 }
 
+/** Any request by its tracking number (REQ-, PRT-, CRT-, APT-): what it is and its stage. No names. */
+export interface TrackedRequest {
+  referenceNumber: string;
+  kind: 'document' | 'printing' | 'court' | 'appointment';
+  what: string;
+  status: string;
+  submittedAt: string;
+  lastUpdate: string;
+}
+export async function trackRequest(ref: string): Promise<TrackedRequest | null> {
+  if (!supabase) return null;
+  const { data, error } = await supabase.rpc('track_request', { ref: ref.trim().toUpperCase() });
+  // A database without migrations/011 has no track_request yet: same as "not found", not "offline".
+  if (error?.code === 'PGRST202' || /could not find the function/i.test(error?.message ?? '')) return null;
+  if (error) throw new Error(error.message);
+  const r = (data as Row[] | null)?.[0];
+  if (!r) return null;
+  return { referenceNumber: r.reference_number, kind: r.kind, what: r.what, status: r.status, submittedAt: r.submitted_at, lastUpdate: r.last_update };
+}
+
+/** Save the private staff note on a report (staff with "complaints" access only). */
+export async function saveReportNote(reportId: string, note: string): Promise<{ error: { message: string } | null }> {
+  if (!supabase) return { error: null };
+  const { error } = await supabase.from('incident_report_notes').upsert({ report_id: reportId, note, updated_at: new Date().toISOString() });
+  return { error };
+}
+
 /** The code printed on a document: is it real? Only what's printed on it comes back. */
 export async function verifyDocument(code: string): Promise<DocumentRequest | null> {
   if (!supabase) return null;
   const { data, error } = await supabase.rpc('verify_document', { code: code.trim().toLowerCase() });
+  if (error) throw new Error(error.message);
   const r = (data as Row[] | null)?.[0];
-  if (error || !r) return null;
+  if (!r) return null;
   return {
     id: `verified-${r.reference_number}`,
     referenceNumber: r.reference_number,

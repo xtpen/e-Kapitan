@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { Bell, CircleUserRound, LogOut, Menu, Moon, PanelLeftClose, Settings, Type, X } from 'lucide-react';
+import { useBackToClose } from '../../lib/backStack';
+import { historyMoved, historyPush, historyStart } from './residentNav';
 import { useBarangay } from '../../context/BarangayContext';
 import { usePreferences } from '../../context/PreferencesContext';
 import { Button, LogoMark, Tooltip, initialsOf } from '../ui';
@@ -162,6 +164,32 @@ export const AppShell: React.FC<AppShellProps> = ({ groups, bottomNav, notificat
     setDrawerOpen(false);
     setAccountOpen(false);
   };
+
+  // Back (phone gesture, browser) closes the menu or dialog on top first, then returns to the
+  // previous admin page instead of leaving the portal.
+  useBackToClose(drawerOpen, () => setDrawerOpen(false));
+  useBackToClose(accountOpen, () => setAccountOpen(false));
+  useBackToClose(confirmSignOut, () => setConfirmSignOut(false));
+  const fromHistory = useRef<string | null>(null);
+  useEffect(() => {
+    historyStart(activeTab);
+    const onPop = (e: PopStateEvent) => {
+      const tab = historyMoved(e.state);
+      if (!tab) return;
+      fromHistory.current = tab;
+      setActiveTab(tab);
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (fromHistory.current === activeTab) {
+      fromHistory.current = null;
+      return;
+    }
+    historyPush(activeTab);
+  }, [activeTab]);
 
   // Close the account menu on outside click / Escape; close drawer on Escape.
   useEffect(() => {

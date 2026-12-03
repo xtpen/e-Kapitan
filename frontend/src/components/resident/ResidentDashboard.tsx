@@ -3,7 +3,7 @@ import { ArrowRight, CircleAlert, CircleCheck, CircleDot, FileText, Hourglass, L
 import { useBarangay } from '../../context/BarangayContext';
 import { ACCOUNT_VERIFIED_ID, useResidentActivity } from './useResidentActivity';
 import { CLAIM_HOURS, KindIcon, requestProgress } from './requestProgress';
-import { IconCircle, List, ListRow, Page, Section, SectionLink, type IconTone } from './kit';
+import { IconCircle, List, ListRow, Page, Section, SectionLink, type IconTone, EmptyState } from './kit';
 import { useLanguage, useT } from '../../i18n';
 
 /*
@@ -218,7 +218,7 @@ export const ResidentDashboard: React.FC = () => {
         {/* Announcements */}
         <Section flush title={t('From the barangay')} id="home-news" action={<SectionLink onClick={() => setActiveTab('announcements')}>{t('See all')}</SectionLink>}>
           {news.length === 0 ? (
-            <p className="px-5 pb-5 text-muted">{t('No announcements yet.')}</p>
+            <EmptyState icon={<Megaphone />} title={t('No announcements yet')} sub={t('News from the barangay hall shows up here.')} />
           ) : (
             <List>
               {news.map(a => (

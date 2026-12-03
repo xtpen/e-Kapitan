@@ -5,6 +5,7 @@ import {
   ChartColumn,
   CircleDot,
   CircleUserRound,
+  Code2,
   FileText,
   Landmark,
   LayoutDashboard,
@@ -111,6 +112,8 @@ const youGroup: NavGroup = {
   items: [
     { id: 'admin_account', label: 'My account', icon: icon(CircleUserRound), hint: "Your details and password" },
     { id: 'admin_settings', label: 'Settings', icon: icon(Settings), hint: "Display, accessibility and the tour" },
+    // Testing tools: only while building the app (npm run dev), for every staff role.
+    ...(import.meta.env.DEV ? [{ id: 'admin_developer', label: 'Developer', icon: icon(Code2), hint: 'Testing tools, only while building the app' }] : []),
   ],
 };
 
@@ -120,7 +123,7 @@ const youGroup: NavGroup = {
  * signed-in staff member can't open (connected only; null shows everything).
  */
 export const adminNavFor = (role: string, unread = 0, accountsWaiting = 0, access: AccessArea[] | null = null): NavGroup[] =>
-  [...adminNavGroups, ...(role === 'superadmin' || access?.includes('users') ? [superAdminGroup] : []), youGroup]
+  [...adminNavGroups, ...(role === 'superadmin' ? [superAdminGroup] : []), youGroup]
     .map(g => ({ ...g, items: g.items.filter(i => canOpen(i.id, access)) }))
     .filter(g => g.items.length > 0)
     .map(g => ({

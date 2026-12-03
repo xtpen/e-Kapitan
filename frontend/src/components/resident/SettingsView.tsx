@@ -1,10 +1,10 @@
 import React, { useRef } from 'react';
-import { FlaskConical, Languages, Monitor, Moon, RotateCcw, Sun } from 'lucide-react';
-import { StatusPill, Switch } from '../ui';
+import { Languages, Monitor, Moon, RotateCcw, Sun } from 'lucide-react';
+import { Switch } from '../ui';
 import { usePreferences, type Language, type TextSize, type ThemePref } from '../../context/PreferencesContext';
-import { useBarangay } from '../../context/BarangayContext';
 import { useT } from '../../i18n';
 import { Choice, Page, PageTitle, Section } from './kit';
+
 
 /*
  * Display & language (resident portal): how the app looks and reads. Everything applies right
@@ -40,7 +40,6 @@ const GroupLabel: React.FC<{ id?: string; children: React.ReactNode; first?: boo
 
 export const SettingsView: React.FC = () => {
   const { prefs, setPref, resetPrefs } = usePreferences();
-  const { sampleData, setSampleData } = useBarangay();
   const t = useT();
 
   // The group that was tapped stays put on screen while the text grows or shrinks.
@@ -135,21 +134,6 @@ export const SettingsView: React.FC = () => {
           />
         </div>
       </Section>
-
-      {/* Only while building the app (npm run dev). Never shows in the real app (npm run build). */}
-      {import.meta.env.DEV && (
-        <Section title="Developer" id="set-dev" tone="warning" action={<StatusPill tone="warning">Dev only</StatusPill>}>
-          <div className="-mb-2">
-            <Switch
-              icon={<FlaskConical />}
-              label="Sample data"
-              description="Fills the app with made-up requests, reports, bookings and announcements. Turn off to see what a new resident sees."
-              checked={sampleData}
-              onChange={setSampleData}
-            />
-          </div>
-        </Section>
-      )}
 
       <div>
         <button

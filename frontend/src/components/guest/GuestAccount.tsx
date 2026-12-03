@@ -1,11 +1,12 @@
 import React from 'react';
-import { CalendarDays, CircleDot, Compass, FileLock2, FileText, FlaskConical, LifeBuoy, ListTodo, LogOut, Palette, Printer, ScrollText, ShieldCheck, UserRound } from 'lucide-react';
+import { CalendarDays, CircleDot, Code2, Compass, FileLock2, FileText, LifeBuoy, ListTodo, LogOut, Palette, Printer, ScrollText, ShieldCheck, UserRound } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import { usePreferences } from '../../context/PreferencesContext';
 import { useT } from '../../i18n';
-import { Button, StatusPill, Switch } from '../ui';
+import { Button } from '../ui';
 import { IconCircle, List, ListRow, Page, PageTitle, Section } from '../resident/kit';
 import { useGuest } from './access';
+
 
 /*
  * Account (guests): the resident Account page without an account behind it.
@@ -23,7 +24,7 @@ const PERKS: { icon: React.ReactNode; title: string }[] = [
 ];
 
 export const GuestAccount: React.FC = () => {
-  const { setActiveTab, sampleData, setSampleData } = useBarangay();
+  const { setActiveTab } = useBarangay();
   const { prefs, setPref, resolvedTheme } = usePreferences();
   const { signUp, signIn, leave } = useGuest();
   const t = useT();
@@ -72,6 +73,15 @@ export const GuestAccount: React.FC = () => {
             sub={displaySummary}
             onClick={() => setActiveTab('settings')}
           />
+          {/* Only while building the app (npm run dev). */}
+          {import.meta.env.DEV && (
+            <ListRow
+              icon={<IconCircle tone="gray"><Code2 /></IconCircle>}
+              title="Developer"
+              sub="Testing tools, only while building the app"
+              onClick={() => setActiveTab('developer')}
+            />
+          )}
         </List>
       </Section>
 
@@ -103,21 +113,6 @@ export const GuestAccount: React.FC = () => {
           <ListRow icon={<IconCircle tone="gray"><FileLock2 /></IconCircle>} title={t('Data Privacy Notice')} sub={t('A short notice on what we collect and why')} onClick={() => setActiveTab('privacy_notice')} />
         </List>
       </Section>
-
-      {/* Only while building the app (npm run dev). Never shows in the real app (npm run build). */}
-      {import.meta.env.DEV && (
-        <Section title="Developer" id="ga-dev" tone="warning" action={<StatusPill tone="warning">Dev only</StatusPill>}>
-          <div className="-mb-2">
-            <Switch
-              icon={<FlaskConical />}
-              label="Sample data"
-              description="Fills the app with made-up requests, reports, bookings and announcements. Turn off to see an empty barangay."
-              checked={sampleData}
-              onChange={setSampleData}
-            />
-          </div>
-        </Section>
-      )}
 
       <Button variant="secondary" fullWidth onClick={leave}>
         <LogOut className="w-5 h-5" aria-hidden="true" /> {t('Leave guest mode')}

@@ -3,7 +3,7 @@ import { isMobile, normalizeMobile } from '../../lib/phone';
 import { CheckCircle2, ChevronDown, FileText } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import type { DocumentRequest, DocumentType } from '../../types';
-import { Button, Checkbox, Field, FileUpload, Input, Select, Switch, formatPeso, todayISO } from '../ui';
+import { Button, Checkbox, Field, FileUpload, Input, Select, Switch, formatPeso, todayISO, useInstantErrors } from '../ui';
 import { FormActions, IconCircle, Page, PageTitle, Section } from './kit';
 import { PUROKS } from '../../data/reference';
 import { useT } from '../../i18n';
@@ -92,6 +92,8 @@ export const DocumentRequestWizard: React.FC<DocumentRequestWizardProps> = ({ in
 
   const [step, setStep] = useState<Step>(0);
   const [submitted, setSubmitted] = useState<DocumentRequest | null>(null);
+  // True while the request is on its way; "Sent!" only shows once the barangay has it.
+  const [sending, setSending] = useState(false);
 
   const [name, setName] = useState(currentUser.name);
   const [purpose, setPurpose] = useState(PURPOSES[0]);
@@ -104,6 +106,8 @@ export const DocumentRequestWizard: React.FC<DocumentRequestWizardProps> = ({ in
   const [waiverReason, setWaiverReason] = useState(WAIVERS[0].value);
   const [consent, setConsent] = useState(false);
   const [errors, setErrors] = useState<Errors>({});
+  // Mistakes show as they type (after a pause) and clear as soon as they're fixed.
+  useInstantErrors({ name, mobile, otherPurpose, claimDate, validId, consent }, () => validateStep(step), setErrors);
   const formRef = useRef<HTMLDivElement>(null);
 
   // Arrived here without choosing a document: go back to the list.
@@ -188,7 +192,9 @@ export const DocumentRequestWizard: React.FC<DocumentRequestWizardProps> = ({ in
       setErrors({ consent: t('Tick the box to agree before you send.') });
       return;
     }
-    const req = createDocumentRequest({
+    if (sending) return;
+    setSending(true);
+    createDocumentRequest({
       documentType: service.id as DocumentType,
       documentTitle: service.title,
       residentName: name.trim(),
@@ -204,8 +210,11 @@ export const DocumentRequestWizard: React.FC<DocumentRequestWizardProps> = ({ in
         const isId = /\bid\b/i.test(r);
         return { name: r, submitted: isId, verified: false };
       }),
-    }, { validId });
-    setSubmitted(req);
+    }, { validId }, saved => {
+      setSending(false);
+      // If it failed, a message explains why and the form stays filled in.
+      if (saved) setSubmitted(saved);
+    });
   };
 
   /* ---------- Confirmation ---------- */
@@ -404,7 +413,9 @@ export const DocumentRequestWizard: React.FC<DocumentRequestWizardProps> = ({ in
               <Button variant="secondary" onClick={back}>
                 {t('Back')}
               </Button>
-              <Button variant="brand" type="submit">{step === 3 ? t('Send request') : t('Continue')}</Button>
+              <Button variant="brand" type="submit" disabled={sending} aria-busy={sending}>
+                {step === 3 ? (sending ? t('Sending…') : t('Send request')) : t('Continue')}
+              </Button>
             </FormActions>
           </form>
         </div>

@@ -13,7 +13,19 @@ type Row = Record<string, any>;
 
 /** Drop keys whose value is undefined, so an update only touches the fields that changed. */
 const defined = (o: Row) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
-const day = (v: string | null | undefined) => (v ? String(v).slice(0, 10) : '');
+/**
+ * A database date as YYYY-MM-DD on this device's calendar. Plain dates pass through; a timestamp
+ * ("2026-03-01T17:30:00+00") is read in local time, so 1:30 AM in Manila isn't shown as the day before.
+ */
+const day = (v: string | null | undefined) => {
+  if (!v) return '';
+  const s = String(v);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return s.slice(0, 10);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
 
 /* ---------- Services ---------- */
 export const fromService = (r: Row): ServiceItem => ({

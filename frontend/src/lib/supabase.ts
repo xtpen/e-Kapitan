@@ -4,7 +4,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
  * The Supabase connection (database, sign-in, file uploads). See supabase/schema.sql.
  *
  * It reads frontend/.env.local. If those values are missing, `supabase` is null and the app
- * runs on demo data with the demo sign-in, so a teammate without keys still sees a working app.
+ * runs on demo data with no sign-in (guests only; Developer → Who you are while building the app).
  */
 
 const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
@@ -42,15 +42,29 @@ const sessionStore = {
 // Tests (npm test) always use demo data, so they never touch the real database.
 const enabled = Boolean(url && key) && import.meta.env.MODE !== 'test';
 
-export const supabase: SupabaseClient | null =
-  enabled && url && key ? createClient(url, key, { auth: { storage: sessionStore, persistSession: true, autoRefreshToken: true } }) : null;
+const makeClient = (): SupabaseClient | null => {
+  if (!enabled || !url || !key) {
+    // A live site without keys would quietly run on sample data: make that loud for whoever deploys it.
+    if (import.meta.env.PROD) console.error('eKapitan: VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY are missing. The site is running on sample data only.');
+    return null;
+  }
+  try {
+    return createClient(url, key, { auth: { storage: sessionStore, persistSession: true, autoRefreshToken: true } });
+  } catch (e) {
+    // A mistyped URL used to crash the whole page before anything showed.
+    console.error('eKapitan: VITE_SUPABASE_URL is not a valid address. Running on sample data.', e);
+    return null;
+  }
+};
+
+export const supabase: SupabaseClient | null = makeClient();
 
 /**
  * A saved sign-in from an earlier visit exists, so the page should wait for Supabase to restore it
  * instead of flashing the welcome page first.
  */
 export const hasSavedSession = (): boolean =>
-  enabled && safe(() => [localStorage, sessionStorage].some(s => Object.keys(s).some(k => /^sb-.+-auth-token$/.test(k))), false);
+  supabase !== null && safe(() => [localStorage, sessionStorage].some(s => Object.keys(s).some(k => /^sb-.+-auth-token$/.test(k))), false);
 
 /** True when the app talks to the real database; false means demo data. */
 export const usingSupabase = supabase !== null;

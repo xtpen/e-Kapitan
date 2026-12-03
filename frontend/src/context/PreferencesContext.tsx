@@ -97,6 +97,8 @@ interface PreferencesValue {
   /** `anchor`: the control that was tapped; it stays in place on screen while the page reflows. */
   setPref: <K extends keyof Preferences>(key: K, value: Preferences[K], anchor?: Element | null) => void;
   resetPrefs: () => void;
+  /** Everything back to how a first visit starts, including language and tours (Settings → Developer). */
+  resetAllPrefs: () => void;
   /** The theme actually showing (system resolved). */
   resolvedTheme: 'light' | 'dark';
 }
@@ -179,6 +181,7 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     [repaint],
   );
   const resetPrefs = useCallback(() => repaint(null, () => setPrefs(p => ({ ...DEFAULT_PREFERENCES, language: p.language, toursSeen: p.toursSeen, tour: p.tour, sidebarCollapsed: p.sidebarCollapsed }))), [repaint]);
+  const resetAllPrefs = useCallback(() => repaint(null, () => setPrefs({ ...DEFAULT_PREFERENCES })), [repaint]);
 
   // Save on this device.
   useEffect(() => {
@@ -228,7 +231,7 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return () => window.clearTimeout(t);
   }, [resolvedTheme, prefs.textSize, prefs.reduceMotion, prefs.highContrast, prefs.boldText, prefs.language]);
 
-  const value = useMemo(() => ({ prefs, setPref, resetPrefs, resolvedTheme }), [prefs, setPref, resetPrefs, resolvedTheme]);
+  const value = useMemo(() => ({ prefs, setPref, resetPrefs, resetAllPrefs, resolvedTheme }), [prefs, setPref, resetPrefs, resetAllPrefs, resolvedTheme]);
 
   return (
     <PreferencesContext.Provider value={value}>
