@@ -79,12 +79,14 @@ const subscribe = (l: () => void) => {
   return () => listeners.delete(l);
 };
 
+let loadSeq = 0; // only the newest load may update the list (an older, slower one is ignored)
 export const reloadAccounts = (forUser = state.loadedFor ?? '') => {
   if (!usingSupabase) return;
+  const seq = ++loadSeq;
   setState({ loading: true, loadedFor: forUser });
   loadAccounts().then(
-    ({ open, verifiedTotal }) => setState({ rows: open, verifiedTotal, error: '', loading: false }),
-    (e: Error) => setState({ error: e.message, loading: false }),
+    ({ open, verifiedTotal }) => seq === loadSeq && setState({ rows: open, verifiedTotal, error: '', loading: false }),
+    (e: Error) => seq === loadSeq && setState({ error: e.message, loading: false }),
   );
 };
 

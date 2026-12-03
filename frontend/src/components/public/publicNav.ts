@@ -3,17 +3,6 @@
  * Each value is read once by the screen that needs it, then cleared.
  */
 
-/** Homepage section to scroll to after the homepage mounts ("services", "contact"). */
-let pendingSection: string | null = null;
-export const setPendingSection = (id: string | null) => {
-  pendingSection = id;
-};
-export const takePendingSection = () => {
-  const id = pendingSection;
-  pendingSection = null;
-  return id;
-};
-
 /** Reference number typed into the homepage "Track your request" card. */
 let pendingReference = '';
 export const setPendingReference = (ref: string) => {
@@ -36,12 +25,4 @@ export const takePendingAuthScreen = (): AuthScreen | null => {
   const s = pendingAuthScreen;
   pendingAuthScreen = null;
   return s;
-};
-
-/** Smoothly scroll to an element by id, leaving room for the sticky header. */
-export const scrollToSection = (id: string) => {
-  const el = document.getElementById(id);
-  if (!el) return false;
-  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  return true;
 };

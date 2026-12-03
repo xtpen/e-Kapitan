@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { CircleHelp, ScanSearch, SearchX, TriangleAlert } from 'lucide-react';
+import { CircleHelp, ScanSearch, SearchX, TriangleAlert, WifiOff } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
-import type { CourtReservationStatus, IncidentReport, PrintStatus, RequestStatus } from '../../types';
+import type { Appointment, CourtReservationStatus, IncidentReport, PrintStatus, RequestStatus } from '../../types';
 import { usingSupabase } from '../../lib/supabase';
-import { trackReport } from '../../lib/db/requests';
+import { trackReport, trackRequest, type TrackedRequest } from '../../lib/db/requests';
 import { useT } from '../../i18n';
 import {
   Button,
@@ -11,6 +11,7 @@ import {
   Input,
   ProgressTimeline,
   StatusPill,
+  appointmentStatus,
   courtStatus,
   documentStatus,
   formatShortDateTime,
@@ -79,6 +80,11 @@ export const GuestTrack: React.FC = () => {
   const [recent, setRecent] = useState<string[]>(readTracked);
   // Reports looked up in the database (a guest's report from another visit), by tracking number.
   const [remote, setRemote] = useState<Record<string, IncidentReport>>({});
+  // Other requests looked up in the database (status only, no names), by tracking number.
+  const [remoteReq, setRemoteReq] = useState<Record<string, TrackedRequest>>({});
+  // While the database is being asked, and when it couldn't be reached.
+  const [checking, setChecking] = useState(false);
+  const [offline, setOffline] = useState(false);
 
   const lookup = (raw: string): Found | null => {
     const ref = raw.trim().toUpperCase();
@@ -136,7 +142,54 @@ export const GuestTrack: React.FC = () => {
         stages: linearStages<CourtReservationStatus>(['pending', 'approved', 'completed'], court.status, courtStatus, t),
       };
     }
+
+    const far = remoteReq[ref];
+    if (far) return fromTracked(far);
     return null;
+  };
+
+  /** A request found in the database: the same steps as above, from its status alone. */
+  const fromTracked = (r: TrackedRequest): Found => {
+    const updated = formatShortDateTime(r.lastUpdate);
+    if (r.kind === 'document') {
+      const s = r.status as RequestStatus;
+      return {
+        reference: r.referenceNumber,
+        what: r.what,
+        status: documentStatus[s] ?? documentStatus.submitted,
+        updated,
+        stages: linearStages<RequestStatus>(['submitted', 'under_review', 'approved', 'ready_for_release', 'completed'], s, documentStatus, t, updated),
+        nextStep: s === 'ready_for_release' ? t('Pick it up at the barangay hall, weekdays 1:00 PM to 4:00 PM. Bring a valid ID.') : undefined,
+      };
+    }
+    if (r.kind === 'printing') {
+      const s = r.status as PrintStatus;
+      return {
+        reference: r.referenceNumber,
+        what: t('Printing'),
+        status: printStatus[s] ?? printStatus.pending,
+        updated,
+        stages: linearStages<PrintStatus>(['pending', 'processing', 'ready_for_pickup', 'completed'], s, printStatus, t, updated),
+      };
+    }
+    if (r.kind === 'court') {
+      const s = r.status as CourtReservationStatus;
+      return {
+        reference: r.referenceNumber,
+        what: t('Court booking'),
+        status: courtStatus[s] ?? courtStatus.pending,
+        updated,
+        stages: linearStages<CourtReservationStatus>(['pending', 'approved', 'completed'], s, courtStatus, t, updated),
+      };
+    }
+    const s = r.status as Appointment['status'];
+    return {
+      reference: r.referenceNumber,
+      what: t('Hall visit'),
+      status: appointmentStatus[s] ?? appointmentStatus.confirmed,
+      updated,
+      stages: linearStages<Appointment['status']>(['confirmed', 'completed'], s, appointmentStatus, t, updated),
+    };
   };
 
   const search = (raw: string) => {
@@ -146,37 +199,63 @@ export const GuestTrack: React.FC = () => {
       return;
     }
     setError(undefined);
+    setOffline(false);
     const found = lookup(raw);
-    setResult(found);
-    if (found) {
-      rememberTracked(found.reference);
-      setRecent(readTracked());
+    const ref = raw.trim().toUpperCase();
+    if (found || !usingSupabase) {
+      setResult(found);
+      if (found) {
+        rememberTracked(found.reference);
+        setRecent(readTracked());
+      }
       return;
     }
-    // Not on this device: ask the database (problem reports only; the rest need the account that sent them).
-    const ref = raw.trim().toUpperCase();
-    if (usingSupabase && ref.startsWith('INC-')) {
-      trackReport(ref).then(r => {
-        if (!r) return;
-        setRemote(m => ({ ...m, [ref]: r }));
+    // Not on this device: ask the database. Only the status comes back, never names.
+    setResult(undefined);
+    setChecking(true);
+    const ask: Promise<unknown> = ref.startsWith('INC-')
+      ? trackReport(ref).then(r => {
+          if (r) setRemote(m => ({ ...m, [ref]: r }));
+          return r;
+        })
+      : trackRequest(ref).then(r => {
+          if (r) setRemoteReq(m => ({ ...m, [ref]: r }));
+          return r;
+        });
+    ask.then(
+      hit => {
+        setChecking(false);
+        if (!hit) return setResult(null);
         rememberTracked(ref);
         setRecent(readTracked());
-      });
-    }
+      },
+      () => {
+        setChecking(false);
+        setOffline(true);
+      },
+    );
   };
 
   // A found report shows once the database answers.
   useEffect(() => {
-    if (result === null && reference.trim() && remote[reference.trim().toUpperCase()]) setResult(lookup(reference));
+    const ref = reference.trim().toUpperCase();
+    if (!result && ref && (remote[ref] || remoteReq[ref])) setResult(lookup(reference));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [remote]);
+  }, [remote, remoteReq]);
 
   // Earlier tracking numbers on this device: fetch the reports' latest status.
   useEffect(() => {
     if (!usingSupabase) return;
     recent
-      .filter(r => r.startsWith('INC-') && !incidents.some(i => i.referenceNumber === r))
-      .forEach(r => trackReport(r).then(found => found && setRemote(m => ({ ...m, [r]: found }))));
+      .filter(r => !lookup(r))
+      .forEach(r =>
+        (r.startsWith('INC-')
+          ? trackReport(r).then(found => found && setRemote(m => ({ ...m, [r]: found })))
+          : trackRequest(r).then(found => found && setRemoteReq(m => ({ ...m, [r]: found })))
+        ).catch(() => {
+          /* offline: the number stays listed, without a status */
+        }),
+      );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -225,14 +304,19 @@ export const GuestTrack: React.FC = () => {
             )}
           </Field>
           <FormActions>
-            <Button type="submit" variant="brand">
-              {t('Check status')}
+            <Button type="submit" variant="brand" disabled={checking} aria-busy={checking}>
+              {checking ? t('Checking…') : t('Check status')}
             </Button>
           </FormActions>
         </form>
       </Section>
 
       <div aria-live="polite" className="grid grid-cols-1 gap-4 empty:hidden">
+        {offline && (
+          <Section>
+            <EmptyState icon={<WifiOff />} title={t('We can’t reach the barangay right now')} sub={t('Check your internet connection, then try again.')} />
+          </Section>
+        )}
         {result === null && (
           <Section>
             <EmptyState icon={<SearchX />} title={t('We could not find that number')} sub={t('Check that you typed it exactly, with the dashes.')} />

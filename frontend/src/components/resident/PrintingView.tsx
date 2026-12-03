@@ -3,7 +3,7 @@ import { CheckCircle2, Printer } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import type { PaperSize, PrintColor, PrintRequest, PrintSides } from '../../types';
 import { useT } from '../../i18n';
-import { Button, Field, FileUpload, Input, StatusPill, dateTimeValue, formatShortDateTime, printStatus } from '../ui';
+import { Button, Field, FileUpload, Input, StatusPill, dateTimeValue, formatShortDateTime, printStatus, useInstantErrors } from '../ui';
 import { Choice, FormActions, IconCircle, List, ListRow, Page, PageTitle, Section } from './kit';
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -81,6 +81,7 @@ export const PrintingView: React.FC = () => {
   const [sides, setSides] = useState<PrintSides>('one_sided');
   const [copies, setCopies] = useState('1');
   const [errors, setErrors] = useState<Errors>({});
+  const instant = useInstantErrors({ file, pages, copies }, () => validate(), setErrors);
   const [justSent, setJustSent] = useState<PrintRequest | null>(null);
 
   const mine = printRequests
@@ -129,6 +130,7 @@ export const PrintingView: React.FC = () => {
       sides,
     }, file);
     setJustSent(created);
+    instant.reset();
     setFile(null);
     setPages('');
     setAutoCounted(null);

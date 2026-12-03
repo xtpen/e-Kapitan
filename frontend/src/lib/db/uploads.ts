@@ -55,3 +55,31 @@ export async function fileLink(path: string): Promise<string | null> {
 /** "abc/prints/x/lq3k-module-1.pdf" → "module-1.pdf" */
 export const fileNameOf = (path: string) => path.split('/').pop()!.replace(/^[a-z0-9]+-/, '');
 export const isImagePath = (path: string) => /\.(jpe?g|png|webp|heic)$/i.test(path);
+
+/* ---------- The sign-up ID (<account>/valid-id.<ext>) ---------- */
+
+/** True when this account already has its ID photo stored. Throws if the check can't be made. */
+export async function hasIdPhoto(userId: string): Promise<boolean> {
+  if (!supabase) return true;
+  const { data, error } = await supabase.storage.from('uploads').list(userId, { search: 'valid-id' });
+  if (error) throw new Error(error.message);
+  return (data ?? []).some(f => f.name.startsWith('valid-id'));
+}
+
+/**
+ * Stores the ID staff compare with the resident records. Never replaces one already there
+ * (a verified ID can't be swapped quietly). Throws with a plain message if it fails.
+ */
+export async function uploadIdPhoto(userId: string, file: File): Promise<void> {
+  if (!supabase) return;
+  const ext = safeFileName(file.name).split('.').pop() || 'jpg';
+  const { error } = await supabase.storage
+    .from('uploads')
+    .upload(`${userId}/valid-id.${ext}`, file, { contentType: file.type || undefined, upsert: false });
+  if (!error) return;
+  const m = error.message.toLowerCase();
+  if (m.includes('exists') || m.includes('duplicate')) return; // already saved earlier
+  if (m.includes('mime') || m.includes('type')) throw new Error('Use a photo (JPG, PNG) or a PDF of your ID.');
+  if (m.includes('size') || m.includes('large')) throw new Error('That file is too big. Use one up to 10 MB.');
+  throw new Error('Your ID couldn’t be uploaded. Check your internet connection and try again.');
+}

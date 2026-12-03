@@ -1,8 +1,8 @@
 import React, { useRef, useState } from 'react';
-import { Plus, Search } from 'lucide-react';
+import { Plus, Search, MessageCircleQuestion } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import type { KnowledgeBaseItem } from '../../types';
-import { AttentionPanel, Button, Card, DataTable, Field, Input, PageHeader, Select, StatusPill, Textarea, formatShortDateTime } from '../ui';
+import { AttentionPanel, Button, Card, DataTable, Field, Input, PageHeader, Select, StatusPill, Textarea, formatShortDateTime, EmptyState, useInstantErrors } from '../ui';
 
 type Panel = 'detail' | 'edit' | 'add';
 const blank = { category: '', question: '', answer: '', keywords: '' };
@@ -35,11 +35,18 @@ export const AdminChatbotKnowledge: React.FC = () => {
     if (window.matchMedia('(max-width: 1023px)').matches) requestAnimationFrame(() => panelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   };
 
-  const save = () => {
+  const check = () => {
     const e: Record<string, string> = {};
     if (!form.category.trim()) e.category = 'Enter a topic, e.g. "Clearance" or "Office hours".';
     if (form.question.trim().length < 8) e.question = 'Write the question the way a resident would ask it.';
     if (form.answer.trim().length < 20) e.answer = 'Write a complete answer residents can act on.';
+    return e;
+  };
+  // Mistakes show as staff type (after a pause) and clear as soon as they're fixed.
+  useInstantErrors(form, () => check(), setErrors);
+
+  const save = () => {
+    const e = check();
     setErrors(e);
     if (Object.keys(e).length) return;
     // Reuse an existing topic's spelling ("office hours" → "Office Hours") so topics don't split.
@@ -214,7 +221,20 @@ export const AdminChatbotKnowledge: React.FC = () => {
               { header: 'Updated', cell: k => formatShortDateTime(k.lastUpdated), className: 'whitespace-nowrap text-muted', sortValue: k => k.lastUpdated, sortLabels: ['oldest first', 'newest first'] },
             ]}
             mobile={{ title: k => k.question, meta: k => `${k.category} · updated ${formatShortDateTime(k.lastUpdated)}` }}
-            empty={<p className="text-meta text-muted py-4">No answers match. Add one so Ask Kap can help with it.</p>}
+            empty={
+              <EmptyState
+                icon={<MessageCircleQuestion />}
+                title={query || category !== 'all' ? 'No answers match' : 'No answers yet'}
+                hint="Add one so Ask Kap can help with it."
+                action={
+                  (query || category !== 'all') && (
+                    <Button variant="secondary" size="sm" onClick={() => { setQuery(''); setCategory('all'); }}>
+                      Clear filters
+                    </Button>
+                  )
+                }
+              />
+            }
           />
         </Card>
         <div ref={panelRef} className="scroll-mt-24 lg:sticky lg:top-[96px] lg:max-h-[calc(100vh-112px)] lg:overflow-y-auto lg:rounded-card">

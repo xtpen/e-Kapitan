@@ -138,7 +138,7 @@ export async function searchVerified(search: string, offset = 0): Promise<{ rows
     query = query.or(ors.join(','));
   }
   // One extra row tells us whether there is another page.
-  const { data, error } = await query.order('verified_at', { ascending: false, nullsFirst: false }).range(offset, offset + VERIFIED_PAGE);
+  const { data, error } = await query.order('verified_at', { ascending: false, nullsFirst: false }).order('id').range(offset, offset + VERIFIED_PAGE);
   if (error) fail(error.message);
   const rows = (data ?? []).map(r => fromAccount(r as unknown as AccountRow));
   return { rows: rows.slice(0, VERIFIED_PAGE), hasMore: rows.length > VERIFIED_PAGE };
@@ -305,7 +305,13 @@ export async function createResidentAndLink(profileId: string, r: NewResident): 
     .select('id, resident_number')
     .single();
   if (error || !data) fail(error?.message ?? 'The resident record was not saved.');
-  await linkAccount(profileId, data!.id);
+  try {
+    await linkAccount(profileId, data!.id);
+  } catch (e) {
+    // Don't leave a resident record nobody is linked to: remove it, then report the failure.
+    await db().from('residents').delete().eq('id', data!.id);
+    throw e;
+  }
   return data!.resident_number;
 }
 

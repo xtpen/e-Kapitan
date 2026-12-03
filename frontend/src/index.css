@@ -5,8 +5,7 @@
  * Owner: ppen. Every color/font/radius used in components must come from this block.
  */
 @theme {
-  --animate-shimmer: shimmer 1.5s infinite;
-
+  /* Skeleton sweep (.bone) */
   @keyframes shimmer {
     100% {
       transform: translateX(100%);
@@ -24,9 +23,6 @@
   --text-h3: 1.125rem;        /* 18px  card titles */
   --text-h3-lg: 1.375rem;     /* 22px  form card titles */
   --text-h2: 1.75rem;         /* 28px  section titles, banner greeting */
-  --text-h1: 2rem;            /* 32px  page titles */
-  --text-stat: 2.375rem;      /* 38px  big numbers */
-  --text-hero: 2.875rem;      /* 46px  public hero only */
 
   /* Brand */
   --color-navy: #12304F;
@@ -68,7 +64,6 @@
   --color-warning-bg: #FFF0C9;
   --color-warning-fg: #6A4A00;
   --color-danger-bg: #FBE0DD;
-  --color-danger-tile: #F7E1DC;
   --color-danger-fg: #8B2418;
   --color-neutral-bg: #EEF1F5;
   --color-neutral-fg: #5C5C5C;
@@ -85,16 +80,11 @@
   --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 
-  /* First-view entrances (landing page). Seen once per visit. Tune per element with
-     --rise (distance), animation-duration and animation-delay; the lead travels furthest. */
-  --animate-rise: rise 480ms cubic-bezier(0.23, 1, 0.32, 1) both;
   --animate-fade: fade 400ms cubic-bezier(0.23, 1, 0.32, 1) both;
   /* Admin page changes: one quick fade, nothing else. */
   --animate-fade-quick: fade 150ms cubic-bezier(0.23, 1, 0.32, 1) both;
   /* A status becoming current: a small settle, never from scale(0). */
   --animate-pop: pop 320ms cubic-bezier(0.23, 1, 0.32, 1) both;
-  /* A connector drawing from its start (cause → effect). */
-  --animate-draw: draw 500ms cubic-bezier(0.77, 0, 0.175, 1) both;
 
   @keyframes rise {
     from {
@@ -111,11 +101,6 @@
     from {
       opacity: 0.4;
       transform: scale(0.94);
-    }
-  }
-  @keyframes draw {
-    from {
-      transform: scaleX(0);
     }
   }
 }
@@ -164,7 +149,6 @@ html.dark {
   --color-warning-bg: #2D2614;
   --color-warning-fg: #E9C46E;
   --color-danger-bg: #331C1C;
-  --color-danger-tile: #331C1C;
   --color-danger-fg: #F0A39B;
   --color-neutral-bg: #272B30;
   --color-neutral-fg: #BAC0C8;
@@ -454,19 +438,17 @@ html.reduce-motion *::after {
   @keyframes logo-ripple {
     from { opacity: 0; transform: scale(0.45); }
   }
-  /* Preview panels: each row of a mini screen rises in after the one above it.
-     .panel-stagger plays when the panel mounts (pinned tour preview); .panel-stagger-reveal plays
-     every time its <Reveal> comes into view (phones). Shrinking gaps read as a wave. */
-  .panel-stagger > div > *,
-  .reveal[data-shown='true'] .panel-stagger-reveal > div > * {
+  /* Preview panels: each row of a mini screen rises in after the one above it (pinned tour
+     preview). Shrinking gaps read as a wave. */
+  .panel-stagger > div > * {
     animation: rise 460ms cubic-bezier(0.23, 1, 0.32, 1) backwards;
     --rise: 12px;
   }
-  .panel-stagger > div > *:nth-child(2), .reveal[data-shown='true'] .panel-stagger-reveal > div > *:nth-child(2) { animation-delay: 70ms; }
-  .panel-stagger > div > *:nth-child(3), .reveal[data-shown='true'] .panel-stagger-reveal > div > *:nth-child(3) { animation-delay: 130ms; }
-  .panel-stagger > div > *:nth-child(4), .reveal[data-shown='true'] .panel-stagger-reveal > div > *:nth-child(4) { animation-delay: 180ms; }
-  .panel-stagger > div > *:nth-child(5), .reveal[data-shown='true'] .panel-stagger-reveal > div > *:nth-child(5) { animation-delay: 220ms; }
-  .panel-stagger > div > *:nth-child(n + 6), .reveal[data-shown='true'] .panel-stagger-reveal > div > *:nth-child(n + 6) { animation-delay: 250ms; }
+  .panel-stagger > div > *:nth-child(2) { animation-delay: 70ms; }
+  .panel-stagger > div > *:nth-child(3) { animation-delay: 130ms; }
+  .panel-stagger > div > *:nth-child(4) { animation-delay: 180ms; }
+  .panel-stagger > div > *:nth-child(5) { animation-delay: 220ms; }
+  .panel-stagger > div > *:nth-child(n + 6) { animation-delay: 250ms; }
 
   /* Hero collage: floating notes bob gently (decorative, slow, never on reduced motion). */
   @keyframes float-y {
@@ -511,8 +493,7 @@ html.reduce-motion *::after {
     .float-slow,
     .float-slower,
     .nudge,
-    .panel-stagger > div > *,
-    .reveal[data-shown='true'] .panel-stagger-reveal > div > * {
+    .panel-stagger > div > * {
       animation: none;
     }
   }
@@ -560,11 +541,5 @@ html.reduce-motion *::after {
   }
   .certificate-sheet {
     font-size: 11pt;
-  }
-  .no-print {
-    display: none !important;
-  }
-  .print-only {
-    display: block !important;
   }
 }

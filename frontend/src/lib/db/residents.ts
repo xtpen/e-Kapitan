@@ -127,7 +127,7 @@ export async function loadResidents(): Promise<{ residents: Resident[]; househol
   if (!supabase) return { residents: [], households: [] };
   const rows: ResidentRow[] = [];
   for (let from = 0; ; from += 1000) {
-    const { data, error } = await supabase.from('residents').select('*').order('last_name').range(from, from + 999);
+    const { data, error } = await supabase.from('residents').select('*').order('last_name').order('id').range(from, from + 999);
     if (error) throw new Error(error.message);
     rows.push(...((data ?? []) as ResidentRow[]));
     if (!data || data.length < 1000) break;

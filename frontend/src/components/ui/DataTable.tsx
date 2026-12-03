@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight } from 'lucide-react';
+import { EmptyState } from './EmptyState';
 
 export interface Column<T> {
   header: string;
@@ -83,7 +84,7 @@ export function DataTable<T>({
   const current = Math.min(page, pages - 1);
   const visible = pageSize ? sorted.slice(current * pageSize, current * pageSize + pageSize) : sorted;
 
-  if (rows.length === 0) return <>{empty ?? <p className="text-meta text-muted py-4">Nothing here yet.</p>}</>;
+  if (rows.length === 0) return <>{empty ?? <EmptyState compact title="Nothing here yet" />}</>;
 
   const toggle = (header: string) =>
     setSort(s => (s?.header === header ? { header, direction: s.direction === 'asc' ? 'desc' : 'asc' } : { header, direction: 'asc' }));

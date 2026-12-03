@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ArrowLeft, Bell, BotMessageSquare, CircleUserRound, House, LayoutGrid, ListTodo, LogOut, Moon, RotateCw, ScanSearch, Settings } from 'lucide-react';
+import { useBackToClose } from '../../lib/backStack';
 import { useBarangay } from '../../context/BarangayContext';
 import { usePreferences } from '../../context/PreferencesContext';
 import { Button, LogoMark, Tooltip, initialsOf } from '../ui';
@@ -74,6 +75,7 @@ const TITLE: Record<string, string> = {
   profile: 'Profile',
   settings: 'Display & language',
   notify_settings: 'Notifications',
+  developer: 'Developer',
   privacy_policy: 'Privacy Policy',
   terms: 'Terms and Conditions',
   privacy_notice: 'Data Privacy Notice',
@@ -282,6 +284,8 @@ export const ResidentShell: React.FC<ResidentShellProps> = ({ guest = false, unr
   const t = useT();
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
+  useBackToClose(menuOpen, () => setMenuOpen(false));
+  useBackToClose(confirmSignOut, () => setConfirmSignOut(false));
   const menuRef = useRef<HTMLDivElement>(null);
 
   const current = placeOf(activeTab);

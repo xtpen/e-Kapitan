@@ -125,8 +125,8 @@ export const ProgressBar: React.FC<{ progress: RequestProgress; className?: stri
   <div className={`flex items-center gap-2.5 ${className}`}>
     <span aria-hidden="true" className="h-1.5 flex-1 min-w-12 rounded-full bg-line overflow-hidden">
       <span
-        className={`block h-full rounded-full ${BAR_TONE[progress.tone]} transition-[width] duration-500 ease-out-strong`}
-        style={{ width: `${Math.round((progress.step / progress.total) * 100)}%` }}
+        className={`block h-full w-full origin-left rounded-full ${BAR_TONE[progress.tone]} transition-transform duration-300 ease-out-strong motion-reduce:transition-none`}
+        style={{ transform: `scaleX(${progress.step / progress.total})` }}
       />
     </span>
     <span className="text-caption text-muted whitespace-nowrap tabular-nums">

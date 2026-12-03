@@ -1,17 +1,110 @@
-import React from 'react';
-import { CalendarDays, CircleAlert, CircleDot, FileCheck2, FileText, Hourglass, MessageCircle, Printer, TriangleAlert } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { CalendarDays, CircleAlert, CircleCheck, CircleDot, FileCheck2, FileText, Hourglass, IdCard, MessageCircle, Printer, TriangleAlert } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import { usingSupabase } from '../../lib/supabase';
+import { hasIdPhoto, uploadIdPhoto } from '../../lib/db/uploads';
+import { Button } from '../ui';
 import { useT } from '../../i18n';
 import { IconCircle, List, ListRow, Page, Section, type IconTone } from './kit';
 
 /** Pages that send something in the resident's name, so staff must have checked the account first. */
 export const NEEDS_VERIFIED_ACCOUNT = new Set(['request_wizard', 'printing', 'court', 'appointments']);
 
-/** True when a signed-in resident can't send requests yet (connected to the database only). */
+/**
+ * True when a signed-in resident can't send requests yet. Connected: until staff verify the account.
+ * Demo mode: only when Settings → Developer signed in as an unchecked or turned-down resident.
+ */
 export const useAccountNotReady = () => {
   const { currentRole, currentUser } = useBarangay();
-  return usingSupabase && currentRole === 'citizen' && (currentUser.accountStatus !== 'verified' || !currentUser.residentId);
+  if (currentRole !== 'citizen') return false;
+  if (usingSupabase) return currentUser.accountStatus !== 'verified' || !currentUser.residentId;
+  return currentUser.accountStatus === 'pending' || currentUser.accountStatus === 'rejected';
+};
+
+const ID_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'application/pdf'];
+const MAX_ID_BYTES = 10 * 1024 * 1024;
+
+/**
+ * Staff need the ID photo to check an account. It's sent at sign-up, but when the email must be
+ * confirmed first there is no session to upload with yet, so it's asked for here instead.
+ */
+const IdPhotoCheck: React.FC = () => {
+  const { currentUser } = useBarangay();
+  const t = useT();
+  const input = useRef<HTMLInputElement>(null);
+  const [state, setState] = useState<'checking' | 'missing' | 'sending' | 'done' | 'unknown'>('checking');
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    if (!usingSupabase || !currentUser.id) return;
+    let cancelled = false;
+    hasIdPhoto(currentUser.id).then(
+      has => !cancelled && setState(has ? 'unknown' : 'missing'),
+      () => !cancelled && setState('unknown'),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser.id]);
+
+  const send = (file: File | undefined) => {
+    if (!file) return;
+    if (!ID_TYPES.includes(file.type)) return setError(t('Use a photo (JPG, PNG) or a PDF of your ID.'));
+    if (file.size > MAX_ID_BYTES) return setError(t('That file is too big. Use one up to 10 MB.'));
+    setError(undefined);
+    setState('sending');
+    uploadIdPhoto(currentUser.id, file).then(
+      () => setState('done'),
+      (e: unknown) => {
+        setState('missing');
+        setError(e instanceof Error ? t(e.message) : String(e));
+      },
+    );
+  };
+
+  if (state === 'done')
+    return (
+      <Section>
+        <p role="status" className="flex items-center gap-2 font-semibold text-success-fg">
+          <CircleCheck className="w-5 h-5 shrink-0" aria-hidden="true" />
+          {t('Thanks! Staff can now check your ID.')}
+        </p>
+      </Section>
+    );
+  if (state !== 'missing' && state !== 'sending') return null;
+  return (
+    <Section>
+      <div className="flex items-start gap-3">
+        <IconCircle tone="amber">
+          <IdCard />
+        </IconCircle>
+        <div className="min-w-0">
+          <h2 className="text-[1.0625rem] font-semibold text-ink">{t('Add your ID photo')}</h2>
+          <p className="text-meta text-muted">{t('We didn’t get it when you signed up. Staff need it to check your account.')}</p>
+        </div>
+      </div>
+      {error && (
+        <p role="alert" className="mt-3 rounded-control bg-danger-bg text-danger-fg text-meta font-semibold px-3 py-2">
+          {error}
+        </p>
+      )}
+      <input
+        ref={input}
+        type="file"
+        accept={ID_TYPES.join(',')}
+        className="sr-only"
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={e => {
+          send(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+      <Button variant="brand" fullWidth className="mt-4" disabled={state === 'sending'} aria-busy={state === 'sending'} onClick={() => input.current?.click()}>
+        {state === 'sending' ? t('Uploading…') : t('Choose a photo of your ID')}
+      </Button>
+    </Section>
+  );
 };
 
 const FEATURE: Record<string, { title: string; icon: React.ReactNode; tone: IconTone }> = {
@@ -33,6 +126,7 @@ export const AccountNotReady: React.FC<{ tab: string }> = ({ tab }) => {
 
   return (
     <Page>
+      {!rejected && <IdPhotoCheck />}
       <Section className="text-center">
         <div className="grid justify-items-center gap-1 py-4">
           <span className="relative">

@@ -665,4 +665,3 @@ export const ADMIN_SKELETONS = {
   aReports: Reports,
 } satisfies Record<string, React.FC>;
 
-export const AdminSkeletonParts = { Page, Header, Card, CardTitle, Line, Field, Chips, Table, Pairs, Detail };

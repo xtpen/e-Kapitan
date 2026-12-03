@@ -47,11 +47,16 @@ export const AdminAccounts: React.FC = () => {
     const timer = setTimeout(() => setSearched(query.trim()), 300);
     return () => clearTimeout(timer);
   }, [query, tab]);
+  // Typing fast sends several searches; only the newest answer may fill the list.
+  const verifiedSeq = useRef(0);
   const loadVerified = (search: string, more: boolean) => {
+    const seq = ++verifiedSeq.current;
     setVerified(v => ({ ...v, loading: true, error: '' }));
     fetchVerified(search, more ? verified.rows.length : 0).then(
-      page => setVerified(v => ({ rows: more ? [...v.rows, ...page.rows] : page.rows, hasMore: page.hasMore, loading: false, error: '' })),
-      (e: Error) => setVerified(v => ({ ...v, loading: false, error: e.message })),
+      page =>
+        seq === verifiedSeq.current &&
+        setVerified(v => ({ rows: more ? [...v.rows, ...page.rows] : page.rows, hasMore: page.hasMore, loading: false, error: '' })),
+      (e: Error) => seq === verifiedSeq.current && setVerified(v => ({ ...v, loading: false, error: e.message })),
     );
   };
   // Reload when the tab opens, the search changes, or someone was just verified.
@@ -78,7 +83,7 @@ export const AdminAccounts: React.FC = () => {
       updateAccount(a.id, { status: 'pending', rejectionReason: undefined });
       setTab('pending');
       setSelectedId(a.id);
-      addToast('Moved back to Waiting', `You can check ${a.name}'s account again.`, 'info');
+      addToast('Moved to Waiting', `${a.name} can be checked again.`, 'info');
     } catch (e) {
       addToast('That wasn’t saved', e instanceof Error ? e.message : String(e), 'error');
     } finally {

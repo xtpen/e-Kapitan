@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import type { ServiceItem } from '../../types';
-import { AttentionPanel, Button, Card, Checkbox, DataTable, Field, FilterChips, Input, PageHeader, Select, StatusPill, Textarea, formatPeso } from '../ui';
+import { AttentionPanel, Button, Card, Checkbox, DataTable, Field, FilterChips, Input, PageHeader, Select, StatusPill, Textarea, formatPeso, useInstantErrors } from '../ui';
 
 type Panel = 'detail' | 'edit' | 'add';
 type Filter = 'all' | 'open' | 'hidden';
@@ -65,7 +65,7 @@ export const AdminServices: React.FC = () => {
     setPanel('edit');
   };
 
-  const save = () => {
+  const check = () => {
     const e: Record<string, string> = {};
     const fee = Number(form.fee);
     const validity = Number(form.validityMonths);
@@ -77,8 +77,18 @@ export const AdminServices: React.FC = () => {
     if (!Number.isInteger(validity) || validity < 1 || validity > 60) e.validityMonths = 'Enter 1 to 60 months.';
     if (reqs.length === 0) e.requirements = 'List at least one requirement, one per line.';
     if (form.isFreeForEligible && fee > 0 && !form.eligibleCriteria.trim()) e.eligibleCriteria = 'Say who gets it for free.';
+    return e;
+  };
+  // Mistakes show as staff type (after a pause) and clear as soon as they're fixed.
+  useInstantErrors(form, () => check(), setErrors);
+
+  const save = () => {
+    const e = check();
     setErrors(e);
     if (Object.keys(e).length) return;
+    const fee = Number(form.fee);
+    const validity = Number(form.validityMonths);
+    const reqs = form.requirements.split('\n').map(r => r.trim()).filter(Boolean);
 
     const data = {
       title: form.title.trim(),

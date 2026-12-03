@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Check, KeyRound, LogOut, MonitorSmartphone, ShieldCheck } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import type { AccessArea } from '../../types';
-import { Button, Card, CardHeader, Field, PageHeader, PasswordInput, StatusPill, initialsOf } from '../ui';
+import { Button, Card, CardHeader, Field, PageHeader, PasswordInput, StatusPill, initialsOf, useInstantErrors } from '../ui';
 
 const AREA_LABEL: Record<AccessArea, string> = {
   documents: 'Document requests',
@@ -43,17 +43,23 @@ export const AdminAccount: React.FC = () => {
     setErrors({});
   };
 
-  const savePw = (e: React.FormEvent) => {
-    e.preventDefault();
+  const checkPw = () => {
     const errs: typeof errors = {};
     if (!currentPw) errs.current = 'Enter your current password.';
     if (newPw.length < 8) errs.next = 'Use at least 8 characters.';
     else if (newPw === currentPw) errs.next = 'Use a different password from your current one.';
     if (confirmPw !== newPw) errs.confirm = 'The passwords do not match.';
+    return errs;
+  };
+  useInstantErrors({ current: currentPw, next: newPw, confirm: confirmPw }, checkPw, setErrors);
+
+  const savePw = (e: React.FormEvent) => {
+    e.preventDefault();
+    const errs = checkPw();
     setErrors(errs);
     if (Object.keys(errs).length) return;
     closePw();
-    addToast('Password changed', 'Use your new password the next time you sign in.', 'success');
+    addToast('Password changed', 'Use it next time you sign in.', 'success');
   };
 
   const rows: [string, React.ReactNode][] = [

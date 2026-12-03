@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { CalendarDays } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import type { Appointment } from '../../types';
-import { Button, Card, FilterChips, PageHeader, StatusPill, appointmentStatus, todayISO } from '../ui';
+import { Button, Card, FilterChips, PageHeader, StatusPill, appointmentStatus, todayISO, EmptyState } from '../ui';
 import { slotLabel, slotStartHour } from '../resident/hallVisits';
 
 type Show = 'upcoming' | 'today' | 'past';
@@ -105,11 +105,11 @@ export const AdminHallVisits: React.FC = () => {
 
       {days.length === 0 ? (
         <Card>
-          <div className="py-8 grid justify-items-center gap-2 text-center">
-            <CalendarDays className="w-8 h-8 text-muted" strokeWidth={1.6} aria-hidden="true" />
-            <p className="font-semibold">{show === 'today' ? 'No visits booked for today.' : show === 'upcoming' ? 'No upcoming visits.' : 'Nothing here yet.'}</p>
-            <p className="text-meta text-muted">Residents book under Services → Visit the hall.</p>
-          </div>
+          <EmptyState
+            icon={<CalendarDays />}
+            title={show === 'today' ? 'No visits booked for today' : show === 'upcoming' ? 'No upcoming visits' : 'Nothing here yet'}
+            hint="Residents book under Services → Visit the hall."
+          />
         </Card>
       ) : (
         <div className="grid gap-4">

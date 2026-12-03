@@ -53,7 +53,7 @@ export const ReturnedFixSheet: React.FC<{ request: DocumentRequest | null; onClo
       newIdFileName: idFile?.name,
       note: note.trim() || undefined,
     }, idFile);
-    addToast(t('Sent again'), t('We will let you know after the barangay checks it.'), 'success');
+    addToast(t('Sent again'), t('We’ll tell you once it’s checked.'), 'success');
     onClose();
   };
 

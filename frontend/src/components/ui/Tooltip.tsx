@@ -6,13 +6,16 @@ import { createPortal } from 'react-dom';
  * item on hover (after a short pause) or keyboard focus. Mouse and keyboard only; touch screens
  * don't get it (no hover). Drawn in a portal so scrolling sidebars can't clip it.
  *
- * Once one tooltip has shown, the next one appears at once while the pointer moves along a menu
- * ("warm" for 400ms), so running down the sidebar doesn't stutter.
+ * The first tooltip waits a moment (so passing over the menu doesn't flash labels). Once one has
+ * shown, the menu is "warm": moving to the next item shows its tooltip at once and without the
+ * fade, so running down the sidebar reads as one label sliding along. The warmth fades 600ms
+ * after the last tooltip closes.
  */
 
 type Side = 'right' | 'bottom' | 'left';
 
-const DELAY = 350;
+const DELAY = 500;
+const WARM_FOR = 600;
 let warmUntil = 0;
 
 const canHover = () => typeof window !== 'undefined' && window.matchMedia('(hover: hover) and (pointer: fine)').matches;
@@ -29,6 +32,8 @@ export const Tooltip: React.FC<{
   const ref = useRef<HTMLSpanElement>(null);
   const timer = useRef(0);
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  // Shown straight after another tooltip: skip the fade, so it reads as the same label moving.
+  const [instant, setInstant] = useState(false);
 
   const place = useCallback(() => {
     const el = ref.current?.firstElementChild ?? ref.current;
@@ -39,15 +44,17 @@ export const Tooltip: React.FC<{
     else setPos({ x: r.left + r.width / 2, y: r.bottom + 8 });
   }, [side]);
 
-  const show = (instant = false) => {
+  const show = (now = false) => {
     if (disabled) return;
     window.clearTimeout(timer.current);
-    if (instant || performance.now() < warmUntil) place();
+    const warm = performance.now() < warmUntil;
+    setInstant(warm);
+    if (now || warm) place();
     else timer.current = window.setTimeout(place, DELAY);
   };
   const hide = () => {
     window.clearTimeout(timer.current);
-    if (pos) warmUntil = performance.now() + 400;
+    if (pos) warmUntil = performance.now() + WARM_FOR;
     setPos(null);
   };
 
@@ -81,7 +88,7 @@ export const Tooltip: React.FC<{
         createPortal(
           <span
             role="tooltip"
-            className="tooltip-pop pointer-events-none fixed z-[80] max-w-[260px] rounded-control bg-ink text-surface px-3 py-2 shadow-float"
+            className={`${instant ? '' : 'tooltip-pop '}pointer-events-none fixed z-[80] max-w-[260px] rounded-control bg-ink text-surface px-3 py-2 shadow-float`}
             style={{ left: pos.x, top: pos.y, transform }}
           >
             <span className="block text-meta font-semibold leading-snug">{label}</span>

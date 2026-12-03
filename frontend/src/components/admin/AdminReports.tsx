@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Download, FileSpreadsheet, Printer } from 'lucide-react';
+import { Download, FileSpreadsheet, Printer, CalendarX2 } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
-import { BarChart, Button, Card, CardHeader, Field, Input, PageHeader, Select, Switch } from '../ui';
+import { BarChart, Button, Card, CardHeader, Field, Input, PageHeader, Select, Switch, EmptyState } from '../ui';
 import { Choice } from '../resident/kit';
 import { BARANGAY } from '../../config/barangay';
 import {
@@ -32,7 +32,7 @@ const TableBlock: React.FC<{ t: ReportTable; limit?: number }> = ({ t, limit }) 
     <div className="min-w-0">
       <h3 className="text-meta font-semibold text-ink mb-1.5">{t.title}</h3>
       {t.rows.length === 0 ? (
-        <p className="text-meta text-muted">Nothing in this period.</p>
+        <EmptyState compact icon={<CalendarX2 />} title="Nothing in this period" hint="Pick a longer period above." />
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-meta">
@@ -86,7 +86,7 @@ export const AdminReports: React.FC = () => {
   const downloadCsv = () => {
     downloadText(`${fileBase}.csv`, reportToCsv(report, BARANGAY));
     logExport('a spreadsheet');
-    addToast('Report downloaded', 'Open it in Excel, Google Sheets or any spreadsheet app.', 'success');
+    addToast('Report downloaded', 'Opens in Excel or Google Sheets.', 'success');
   };
   const print = () => {
     const w = window.open('', '_blank');

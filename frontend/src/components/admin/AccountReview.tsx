@@ -85,7 +85,7 @@ type Step = 'match' | 'create' | 'reject';
 export type Decision = Pick<AccountRecord, 'status' | 'residentNumber' | 'rejectionReason' | 'verifiedAt'>;
 
 export const ReviewAccount: React.FC<{ account: PendingAccount; onDone: (d: Decision) => void }> = ({ account: a, onDone }) => {
-  const { residents, registerResident, reloadResidents, addToast } = useBarangay();
+  const { residents, registerResident, reloadResidents, addToast, logAudit } = useBarangay();
   const [step, setStep] = useState<Step>('match');
   const [busy, setBusy] = useState(false);
   const [matches, setMatches] = useState<ResidentMatch[] | null>(null);
@@ -132,7 +132,7 @@ export const ReviewAccount: React.FC<{ account: PendingAccount; onDone: (d: Deci
       }
       findResidentMatches(a, q).then(setMatches, (e: Error) => {
         setMatches([]);
-        addToast('Couldn’t search the resident records', e.message, 'error');
+        addToast('Couldn’t search records', e.message, 'error');
       });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -144,6 +144,8 @@ export const ReviewAccount: React.FC<{ account: PendingAccount; onDone: (d: Deci
     setBusy(true);
     try {
       const decision = await run();
+      // Account decisions decide who can send requests in someone's name: keep a record.
+      logAudit(decision.status === 'verified' ? 'Verified a resident account' : 'Turned down a resident account', 'Security', `${a.name} (${a.email}). ${body}`);
       addToast(title, body, 'success');
       onDone(decision);
     } catch (e) {

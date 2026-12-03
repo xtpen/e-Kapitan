@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { Bell, ChevronRight, Compass, FileLock2, LifeBuoy, LockKeyhole, LogOut, Palette, ScrollText, ShieldCheck, UserRound } from 'lucide-react';
+import { Bell, ChevronRight, Code2, Compass, FileLock2, LifeBuoy, LockKeyhole, LogOut, Palette, ScrollText, ShieldCheck, UserRound } from 'lucide-react';
+import { useBackToClose } from '../../lib/backStack';
 import { useBarangay } from '../../context/BarangayContext';
 import { usePreferences } from '../../context/PreferencesContext';
 import { Button, StatusPill, initialsOf } from '../ui';
@@ -23,6 +24,7 @@ export const AccountView: React.FC = () => {
   const { rows, activeCount, readyCount } = useResidentActivity();
   const reduceMotion = useReducedMotion();
   const [confirm, setConfirm] = useState(false);
+  useBackToClose(confirm, () => setConfirm(false));
   const t = useT();
 
   const resident = residents.find(r => r.id === currentUser.residentId);
@@ -112,6 +114,15 @@ export const AccountView: React.FC = () => {
             sub={notifySummary}
             onClick={() => setActiveTab('notify_settings')}
           />
+          {/* Only while building the app (npm run dev). */}
+          {import.meta.env.DEV && (
+            <ListRow
+              icon={<IconCircle tone="gray"><Code2 /></IconCircle>}
+              title="Developer"
+              sub="Testing tools, only while building the app"
+              onClick={() => setActiveTab('developer')}
+            />
+          )}
         </List>
       </Section>
 

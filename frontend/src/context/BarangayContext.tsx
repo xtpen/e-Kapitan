@@ -2,13 +2,14 @@ import React, { createContext, useContext, useState, useEffect, useRef } from 'r
 import { normalizeMobile } from '../lib/phone';
 import { loadPublicData, toService, toOfficial, toAnnouncement, toKnowledge, friendlyDbError } from '../lib/db/publicData';
 import { loadResidents, toResident } from '../lib/db/residents';
-import { loadRequests, toAppointmentInsert, toCourtInsert, toDocumentInsert, toPrintInsert, toReportRpc } from '../lib/db/requests';
-import { uploadFile } from '../lib/db/uploads';
+import { loadRequests, saveReportNote, toAppointmentInsert, toCourtInsert, toDocumentInsert, toPrintInsert, toReportRpc } from '../lib/db/requests';
+import { uploadFile, uploadIdPhoto } from '../lib/db/uploads';
 import { loadAuditLogs, writeAudit } from '../lib/db/audit';
 import { createInvite, loadMyAccess, loadPersonnel, toPersonnel, type StaffInvite } from '../lib/db/personnel';
 import type { User } from '@supabase/supabase-js';
 import { supabase, usingSupabase, friendlyAuthError, setRememberMe, openedFromResetLink, hasSavedSession } from '../lib/supabase';
 import { savedTextSizeIsLarge } from './preferencesStorage';
+import { devTrouble } from '../lib/devTools';
 import { 
   UserRole, 
   UserProfile, 
@@ -16,13 +17,11 @@ import {
   Household, 
   DocumentRequest, 
   ServiceItem, 
-  QueueTicket, 
   IncidentReport, 
   Appointment, 
   Announcement, 
   AuditLog, 
   KnowledgeBaseItem, 
-  PriorityCriteriaConfig,
   DuplicateRecordFlag,
   RequestStatus,
   IncidentStatus,
@@ -42,10 +41,8 @@ import {
   INITIAL_HOUSEHOLDS, 
   INITIAL_DUPLICATE_FLAGS, 
   INITIAL_DOCUMENT_REQUESTS, 
-  INITIAL_QUEUE, 
   INITIAL_INCIDENTS, 
   INITIAL_ANNOUNCEMENTS, 
-  INITIAL_PRIORITY_CRITERIA, 
   INITIAL_KNOWLEDGE_BASE, 
   INITIAL_AUDIT_LOGS,
   INITIAL_OFFICIALS,
@@ -55,6 +52,25 @@ import {
   INITIAL_COURT_RESERVATIONS,
   INITIAL_COURT_CLOSURES
 } from '../data/mockData';
+
+/** Who Settings → Developer → "Switch who you are" signs you in as (demo mode only). */
+export type DevPersona = 'guest' | 'resident_pending' | 'resident_rejected' | 'resident_verified' | 'staff_limited' | 'admin' | 'superadmin';
+/** Screens Developer → "Switch who you are" can jump straight to. */
+export type DevSituation = 'returned' | 'ready';
+
+/** Settings → Developer actions (npm run dev only; undefined in the real app). Demo mode only. */
+export interface DevActions {
+  switchTo: (who: DevPersona) => void;
+  situation: (kind: DevSituation) => void;
+  /** Hundreds of requests, reports and residents, to see whether long lists stay fast and tidy. */
+  fillBusy: () => void;
+  /** Long names, emoji and missing details, to find text that overflows. */
+  addWorstCase: () => void;
+  /** Everything back to the starting sample data. */
+  resetData: () => void;
+  /** A resident's request moves one step, or (staff) a new request comes in. */
+  simulateActivity: () => void;
+}
 
 export interface ToastMessage {
   id: string;
@@ -68,11 +84,10 @@ interface BarangayContextType {
   isAuthenticated: boolean;
   setIsAuthenticated: (val: boolean) => void;
   currentRole: UserRole;
-  setCurrentRole: (role: UserRole) => void;
   currentUser: UserProfile;
   switchUserRole: (role: UserRole) => void;
 
-  /** True when connected to Supabase (frontend/.env.local has keys); false means demo data and demo sign-in. */
+  /** True when connected to Supabase (frontend/.env.local has keys); false means demo data and no sign-in. */
   usingSupabase: boolean;
   /** Real sign-in. Returns an error message to show, or null when signed in. */
   signIn: (email: string, password: string, remember: boolean) => Promise<string | null>;
@@ -98,6 +113,8 @@ interface BarangayContextType {
   /** Development only: made-up records on or off. */
   sampleData: boolean;
   setSampleData: (on: boolean) => void;
+  /** Settings → Developer actions; undefined in the real app. */
+  devActions?: DevActions;
 
   // Data
   services: ServiceItem[];
@@ -106,23 +123,20 @@ interface BarangayContextType {
   duplicateFlags: DuplicateRecordFlag[];
   officials: Official[];
   documentRequests: DocumentRequest[];
-  queueTickets: QueueTicket[];
   incidents: IncidentReport[];
   appointments: Appointment[];
   announcements: Announcement[];
   auditLogs: AuditLog[];
   knowledgeBase: KnowledgeBaseItem[];
-  priorityCriteria: PriorityCriteriaConfig[];
 
   // Interactive Operations
   /** `files.validId`: the ID photo, uploaded with the request (connected only). */
-  createDocumentRequest: (data: Partial<DocumentRequest>, files?: { validId?: File | null }) => DocumentRequest;
+  /** `onResult` hears whether the database accepted it (true right away in demo mode). */
+  createDocumentRequest: (data: Partial<DocumentRequest>, files?: { validId?: File | null }, onResult?: (saved: DocumentRequest | null) => void) => DocumentRequest;
   updateDocumentRequestStatus: (id: string, status: RequestStatus, staffNotes?: string, rejectionReason?: string) => void;
   assignDocumentRequest: (id: string, staffName: string) => void;
   /** Resident fixes a request that staff returned, and sends it again for checking. */
   resubmitDocumentRequest: (id: string, changes: { purpose?: string; contactNumber?: string; appointmentDate?: string; newIdFileName?: string; note?: string }, newIdFile?: File | null) => void;
-  /** Names of active staff, for "Assigned to" lists. */
-  barangayStaff: string[];
   /** Active staff who have access to one area (e.g. only staff who handle documents). */
   staffFor: (area: AccessArea) => string[];
   personnel: Personnel[];
@@ -138,11 +152,6 @@ interface BarangayContextType {
   /** Connected staff: the areas the signed-in staff member may open; null means all of them. */
   myAccess: AccessArea[] | null;
   
-  createQueueTicket: (data: Partial<QueueTicket>) => QueueTicket;
-  callQueueTicket: (ticketId: string, counterNumber?: number) => void;
-  callNextQueueTicket: (counterNumber: number) => void;
-  completeQueueTicket: (ticketId: string) => void;
-  dismissQueueTicket: (ticketId: string) => void;
   
   createIncidentReport: (data: Partial<IncidentReport>, files?: File[]) => IncidentReport;
   updateIncidentReportStatus: (id: string, status: IncidentStatus, note: string, assignedTo?: string) => void;
@@ -157,7 +166,6 @@ interface BarangayContextType {
   recordResidentAccess: (id: string) => void;
   resolveDuplicateFlag: (flagId: string, resolution: 'merge' | 'keep_separate' | 'false_positive', notes: string) => void;
   
-  updatePriorityConfig: (id: string, updates: Partial<PriorityCriteriaConfig>) => void;
   addKnowledgeItem: (item: Omit<KnowledgeBaseItem, 'id' | 'lastUpdated'>) => void;
   updateKnowledgeItem: (id: string, updates: Partial<KnowledgeBaseItem>) => void;
   removeKnowledgeItem: (id: string) => void;
@@ -185,8 +193,6 @@ interface BarangayContextType {
   /** Write an entry to the audit log (e.g. a report was exported). */
   logAudit: (action: string, category: 'Records' | 'Documents' | 'Queue' | 'Security' | 'Configuration', details: string) => void;
   markNotificationsRead: (ids: string[]) => void;
-  smsUpdates: boolean;
-  setSmsUpdates: (val: boolean) => void;
   updateResidentContact: (residentId: string, contact: { contactNumber: string; email?: string }) => void;
   createAnnouncement: (data: Partial<Announcement>) => void;
 
@@ -231,21 +237,22 @@ const ROLE_PROFILES: Record<UserRole, UserProfile> = {
     roleTitle: 'Unregistered Guest / Non-Resident',
     email: 'guest@public.web'
   },
-  // Seed admin: runs the barangay's work (requests, records, reports) but not user accounts.
+  // Made-up staff for demo mode (Developer → Who you are). Not accounts: nobody can sign in as them.
+  // Admin: runs the barangay's work (requests, records, reports) but not user accounts.
   admin: {
     id: 'user-admin',
     name: 'Juan Carlos T. Ramos',
     role: 'admin',
     roleTitle: 'Administrator · Barangay Secretary',
-    email: 'admin@ekapitan.local'
+    email: 'juan.ramos@example.com'
   },
-  // Seed super admin: everything an admin does, plus user accounts and permissions.
+  // Super admin: everything an admin does, plus user accounts and permissions.
   superadmin: {
     id: 'user-superadmin',
     name: 'Roberto V. Gomez',
     role: 'superadmin',
     roleTitle: 'Super administrator · Punong Barangay',
-    email: 'superadmin@ekapitan.local'
+    email: 'roberto.gomez@example.com'
   }
 };
 
@@ -310,7 +317,6 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [duplicateFlags, setDuplicateFlags] = useState<DuplicateRecordFlag[]>(usingSupabase ? [] : INITIAL_DUPLICATE_FLAGS);
   const [officials, setOfficials] = useState<Official[]>(usingSupabase ? [] : INITIAL_OFFICIALS);
   const [documentRequests, setDocumentRequests] = useState<DocumentRequest[]>(() => (usingSupabase ? [] : sample(INITIAL_DOCUMENT_REQUESTS)));
-  const [queueTickets, setQueueTickets] = useState<QueueTicket[]>(() => sample(INITIAL_QUEUE));
   const [incidents, setIncidents] = useState<IncidentReport[]>(() => (usingSupabase ? [] : sample(INITIAL_INCIDENTS)));
   const [appointments, setAppointments] = useState<Appointment[]>(() => (usingSupabase ? [] : sample(SAMPLE_APPOINTMENTS)));
   const [printRequests, setPrintRequests] = useState<PrintRequest[]>(() => (usingSupabase ? [] : sample(INITIAL_PRINT_REQUESTS)));
@@ -322,12 +328,10 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [myAccess, setMyAccess] = useState<AccessArea[] | null>(null);
   const [staffInvites, setStaffInvites] = useState<Record<string, StaffInvite>>({});
   const [readNotificationIds, setReadNotificationIds] = useState<string[]>([]);
-  const [smsUpdates, setSmsUpdates] = useState<boolean>(true);
   const [announcements, setAnnouncements] = useState<Announcement[]>(() => (usingSupabase ? [] : sample(INITIAL_ANNOUNCEMENTS)));
   // Connected: loaded from Supabase for staff with "reports" access (others get none).
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>(usingSupabase ? [] : INITIAL_AUDIT_LOGS);
   const [knowledgeBase, setKnowledgeBase] = useState<KnowledgeBaseItem[]>(usingSupabase ? [] : INITIAL_KNOWLEDGE_BASE);
-  const [priorityCriteria, setPriorityCriteria] = useState<PriorityCriteriaConfig[]>(INITIAL_PRIORITY_CRITERIA);
 
   // Certificate viewer
   const [selectedDocumentForPrint, setSelectedDocumentForPrint] = useState<DocumentRequest | null>(null);
@@ -356,7 +360,6 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
     const pick = <T,>(rows: T[]): T[] => (on ? rows : []);
     setSampleDataState(on);
-    setQueueTickets(pick(INITIAL_QUEUE));
     if (!usingSupabase) {
       // Connected, these are real requests from the database and stay.
       setDocumentRequests(pick(INITIAL_DOCUMENT_REQUESTS));
@@ -369,6 +372,115 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setReadNotificationIds([]);
     addToast(on ? 'Sample data on' : 'Sample data off', on ? 'Showing made-up records.' : 'Showing an empty, new account.', 'info');
   };
+
+  /* ---------- Settings → Developer (npm run dev, demo mode) ---------- */
+  const devActions: DevActions | undefined = !import.meta.env.DEV
+    ? undefined
+    : (() => {
+        const demoOnly = () => {
+          if (!usingSupabase) return true;
+          addToast('Demo mode only', 'Connected to the database, this would change real records.', 'warning');
+          return false;
+        };
+        const now = () => new Date().toLocaleString('en-US', { hour12: true, month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+        const signInAs = (role: UserRole, patch: Partial<UserProfile> = {}, access: AccessArea[] | null = null) => {
+          switchUserRole(role);
+          setCurrentUser({ ...ROLE_PROFILES[role], ...patch });
+          setMyAccess(access);
+          setIsAuthenticatedState(true);
+        };
+        /** The signed-in resident's newest document request (one is made from the samples if they have none). */
+        const myRequest = (change: Partial<DocumentRequest>) => {
+          const me = ROLE_PROFILES.citizen.residentId!;
+          setDocumentRequests((prev) => {
+            const mine = prev.find((r) => r.residentId === me);
+            if (mine) return prev.map((r) => (r.id === mine.id ? { ...r, ...change, updatedAt: now() } : r));
+            const made: DocumentRequest = { ...INITIAL_DOCUMENT_REQUESTS[0], id: 'req-dev-' + Date.now(), residentId: me, residentName: ROLE_PROFILES.citizen.name, ...change, updatedAt: now() };
+            return [made, ...prev];
+          });
+        };
+        return {
+          switchTo: (who) => {
+            if (!demoOnly()) return;
+            const at = new Date().toISOString();
+            if (who === 'guest') signInAs('guest');
+            else if (who === 'resident_pending') signInAs('citizen', { accountStatus: 'pending' });
+            else if (who === 'resident_rejected') signInAs('citizen', { accountStatus: 'rejected', rejectionReason: 'The ID photo is blurry. Upload a clearer one.' });
+            else if (who === 'resident_verified') signInAs('citizen', { accountStatus: 'verified', verifiedAt: at });
+            else if (who === 'staff_limited') signInAs('admin', { roleTitle: 'Staff · Documents and printing only' }, ['documents', 'printing']);
+            else signInAs(who);
+          },
+          situation: (kind) => {
+            if (!demoOnly()) return;
+            if (currentRole !== 'citizen') signInAs('citizen', { accountStatus: 'verified', verifiedAt: new Date().toISOString() });
+            myRequest(
+              kind === 'returned'
+                ? { status: 'returned', staffNotes: 'The ID photo is blurry. Please send a clearer photo of your ID.' }
+                : { status: 'ready_for_release', staffNotes: undefined },
+            );
+            setActiveTab('tracking');
+          },
+          fillBusy: () => {
+            if (!demoOnly()) return;
+            void import('../data/devData').then((m) => {
+              const d = m.busyBarangay();
+              setResidents((prev) => [...prev, ...d.residents]);
+              setDocumentRequests((prev) => [...prev, ...d.documentRequests]);
+              setIncidents((prev) => [...prev, ...d.incidents]);
+              setPrintRequests((prev) => [...prev, ...d.printRequests]);
+              setAnnouncements((prev) => [...prev, ...d.announcements]);
+              addToast('Busy barangay', `Added ${d.residents.length} residents and ${d.documentRequests.length + d.incidents.length + d.printRequests.length} requests.`, 'info');
+            });
+          },
+          addWorstCase: () => {
+            if (!demoOnly()) return;
+            void import('../data/devData').then((m) => {
+              const d = m.worstCase(ROLE_PROFILES.citizen.residentId!);
+              setResidents((prev) => [...d.residents, ...prev]);
+              setDocumentRequests((prev) => [...d.documentRequests, ...prev]);
+              setIncidents((prev) => [...d.incidents, ...prev]);
+              setAnnouncements((prev) => [...d.announcements, ...prev]);
+              addToast('Worst-case data added', 'Long names, emoji and missing details are at the top of each list.', 'info');
+            });
+          },
+          resetData: () => {
+            if (!demoOnly()) return;
+            setResidents(INITIAL_RESIDENTS);
+            setSampleData(true);
+          },
+          simulateActivity: () => {
+            if (!demoOnly()) return;
+            if (currentRole === 'citizen') {
+              const order: RequestStatus[] = ['submitted', 'under_review', 'approved', 'ready_for_release', 'completed'];
+              const mine = documentRequests.find((r) => r.residentId === currentUser.residentId && order.indexOf(r.status) >= 0 && r.status !== 'completed');
+              if (!mine) {
+                myRequest({ status: 'under_review' });
+                addToast('Pretend update sent', 'One of your requests is now being checked. See the bell.', 'info');
+                return;
+              }
+              const next = order[order.indexOf(mine.status) + 1];
+              setDocumentRequests((prev) => prev.map((r) => (r.id === mine.id ? { ...r, status: next, updatedAt: now() } : r)));
+              addToast('Pretend update sent', `${mine.referenceNumber} moved to the next step. See the bell.`, 'info');
+            } else if (currentRole === 'admin' || currentRole === 'superadmin') {
+              const who = INITIAL_RESIDENTS[Math.floor(Math.random() * INITIAL_RESIDENTS.length)];
+              const made: DocumentRequest = {
+                ...INITIAL_DOCUMENT_REQUESTS[0],
+                id: 'req-dev-' + Date.now(),
+                referenceNumber: `REQ-2026-${Math.floor(1000 + Math.random() * 9000)}`,
+                residentId: who.id,
+                residentName: `${who.firstName} ${who.lastName}`,
+                status: 'submitted',
+                submittedAt: now(),
+                updatedAt: now(),
+              };
+              setDocumentRequests((prev) => [made, ...prev]);
+              addToast('Pretend request sent', `${made.residentName} asked for a ${made.documentTitle}. See the bell.`, 'info');
+            } else {
+              addToast('Nothing to notify', 'Switch to a resident or staff member first.', 'info');
+            }
+          },
+        };
+      })();
 
   const logAudit = (action: string, category: 'Records' | 'Documents' | 'Queue' | 'Security' | 'Configuration', details: string) => {
     // Connected: only staff actions go in the log (residents' requests already record who sent what).
@@ -389,7 +501,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (usingSupabase) void writeAudit(newLog);
   };
 
-  /* ---------- Real sign-in (Supabase). Without keys, the demo sign-in (switchUserRole) is used. ---------- */
+  /* ---------- Sign-in (Supabase). Without keys nobody can sign in; Developer → Who you are switches people in demo mode. ---------- */
   // Who is signed in, so a repeated sign-in event (e.g. returning to the tab) doesn't reset the page.
   const signedInId = useRef<string | null>(null);
   // While true, a sign-in event doesn't enter the app yet (sign-up thank-you screen, password reset).
@@ -401,18 +513,31 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const setIsAuthenticated = (val: boolean) => {
     if (!val && supabase && signedInId.current) {
       signedInId.current = null;
-      void supabase.auth.signOut();
+      void supabase.auth.signOut({ scope: 'local' }).then(({ error }) => {
+        if (error) addToast('Signed out here', 'The server couldn’t be reached.', 'info');
+      });
     }
     setIsAuthenticatedState(val);
   };
 
   const loadProfile = async (user: User): Promise<UserProfile> => {
-    const { data } = await supabase!
-      .from('profiles')
-      // All columns, so sign-in keeps working on a database that hasn't run the newest migration yet.
-      .select('*')
-      .eq('id', user.id)
-      .maybeSingle();
+    // Tries three times; if the account still can't be read, sign-in stops with a message
+    // (guessing "resident, pending" would show staff the wrong portal).
+    let data: Record<string, any> | null = null; // eslint-disable-line @typescript-eslint/no-explicit-any
+    for (let attempt = 0; ; attempt++) {
+      const res = await supabase!
+        .from('profiles')
+        // All columns, so sign-in keeps working on a database that hasn't run the newest migration yet.
+        .select('*')
+        .eq('id', user.id)
+        .maybeSingle();
+      if (!res.error) {
+        data = res.data;
+        break;
+      }
+      if (attempt >= 2) throw new Error(res.error.message);
+      await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+    }
     return {
       id: user.id,
       name: data?.full_name || user.email || 'Resident',
@@ -461,6 +586,10 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setTimeout(async () => {
           try {
             if (active && !holdAuth.current) enterAs(await loadProfile(session.user), event === 'SIGNED_IN');
+          } catch {
+            addToast('Couldn’t open your account', 'Check your connection, then sign in again.', 'error');
+            signedInId.current = null;
+            void supabase!.auth.signOut({ scope: 'local' });
           } finally {
             setRestoringSession(false);
           }
@@ -478,7 +607,6 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, []);
 
   /* ---------- Staff (Admin → Users & permissions) ---------- */
-  const [personnelVersion, setPersonnelVersion] = useState(0);
   useEffect(() => {
     if (!supabase) return;
     const staff = isAuthenticated && (currentRole === 'admin' || currentRole === 'superadmin');
@@ -488,6 +616,8 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       return;
     }
     let cancelled = false;
+    // Until an admin's access has loaded, show nothing they might not be allowed to open.
+    if (currentRole !== 'superadmin') setMyAccess([]);
     Promise.all([loadPersonnel(currentRole === 'superadmin'), currentRole === 'superadmin' ? Promise.resolve(null) : loadMyAccess(currentUser.id)]).then(
       ([list, access]) => {
         if (cancelled) return;
@@ -495,14 +625,14 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setMyAccess(access);
       },
       () => {
-        if (!cancelled) addToast('Couldn’t load the staff list', 'Check your internet connection, then refresh the page.', 'error');
+        if (!cancelled) addToast('Couldn’t load the staff list', 'Check your connection, then refresh.', 'error');
       },
     );
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAuthenticated, currentRole, currentUser.id, personnelVersion]);
+  }, [isAuthenticated, currentRole, currentUser.id]);
 
   /* ---------- Resident records from Supabase ---------- */
   const [residentsVersion, setResidentsVersion] = useState(0);
@@ -522,7 +652,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setHouseholds(d.households);
       },
       () => {
-        if (!cancelled) addToast('Couldn’t load resident records', 'Check your internet connection, then refresh the page.', 'error');
+        if (!cancelled) addToast('Couldn’t load resident records', 'Check your connection, then refresh.', 'error');
       },
     );
     return () => {
@@ -561,9 +691,10 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setPrintRequests(d.printRequests);
         setCourtReservations(d.courtReservations);
         setAppointments(d.appointments);
+        if (d.failed.length) addToast('Some lists didn’t load', 'Refresh to try again.', 'warning');
       },
       () => {
-        if (!cancelled) addToast('Couldn’t load requests', 'Check your internet connection, then refresh the page.', 'error');
+        if (!cancelled) addToast('Couldn’t load requests', 'Check your connection, then refresh.', 'error');
       },
     );
     return () => {
@@ -635,25 +766,27 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     run: () => PromiseLike<{ data: unknown; error: { message: string } | null }>,
     fill: (data: any) => Partial<T>, // eslint-disable-line @typescript-eslint/no-explicit-any
     onSaved: (saved: Partial<T>) => void,
-  ) => {
+  ): Promise<Partial<T> | null> => {
     const fail = (message: string) => {
       setList((prev) => prev.filter((x) => x.id !== id));
       addToast(`${what} wasn’t sent`, sendError(message), 'error');
+      return null;
     };
     sendingRef.current += 1;
-    Promise.resolve(run())
+    return Promise.resolve(run())
       .finally(() => {
         sendingRef.current -= 1;
       })
       .then(
-      ({ data, error }) => {
-        if (error || data == null) return fail(error?.message ?? '');
-        const patch = fill(data);
-        setList((prev) => prev.map((x) => (x.id === id ? { ...x, ...patch } : x)));
-        onSaved(patch);
-      },
-      (e: unknown) => fail(e instanceof Error ? e.message : String(e)),
-    );
+        ({ data, error }) => {
+          if (error || data == null) return fail(error?.message ?? '');
+          const patch = fill(data);
+          setList((prev) => prev.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+          onSaved(patch);
+          return patch;
+        },
+        (e: unknown) => fail(e instanceof Error ? e.message : String(e)),
+      );
   };
 
   /* ---------- Public information from Supabase (services, officials, announcements, answers, court) ---------- */
@@ -672,7 +805,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setCourtClosures(d.courtClosures);
       })
       .catch(() => {
-        if (!cancelled) addToast('Couldn’t load barangay information', 'Check your internet connection, then refresh the page.', 'error');
+        if (!cancelled) addToast('Couldn’t load barangay information', 'Check your connection, then refresh.', 'error');
       });
     return () => {
       cancelled = true;
@@ -692,8 +825,10 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       timers[key] = setTimeout(run, 800);
     };
     const reloadRequests = () => soon('requests', () => setRequestsVersion((v) => v + 1));
-    const channel = db.channel(`live-${currentUser.id}`);
-    for (const table of ['document_requests', 'incident_reports', 'print_requests', 'court_reservations', 'appointments'])
+    const channel = db.channel(`live-${currentUser.id}-${crypto.randomUUID()}`);
+    const tables = ['document_requests', 'incident_reports', 'print_requests', 'court_reservations', 'appointments'];
+    if (currentRole === 'admin' || currentRole === 'superadmin') tables.push('incident_report_notes');
+    for (const table of tables)
       channel.on('postgres_changes', { event: '*', schema: 'public', table }, reloadRequests);
     channel.on('postgres_changes', { event: '*', schema: 'public', table: 'court_closures' }, () =>
       soon('public', () => setPublicVersion((v) => v + 1)),
@@ -710,22 +845,52 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [isAuthenticated, currentRole, currentUser.id]);
 
   /**
+   * Demo mode: a new item is "sent". Normally that's instant; with Developer → "Pretend something
+   * went wrong" on, it waits like a real server and may fail (the item is removed, like connected).
+   */
+  const demoSend = <T extends { id: string }>(
+    what: string,
+    setList: React.Dispatch<React.SetStateAction<T[]>>,
+    id: string,
+    ok: () => void,
+    onFail?: () => void,
+  ) => {
+    const trouble = devTrouble();
+    if (!trouble) return ok();
+    sendingRef.current += 1;
+    setTimeout(() => {
+      sendingRef.current -= 1;
+      if (!trouble.error) return ok();
+      setList((prev) => prev.filter((x) => x.id !== id));
+      addToast(`${what} wasn’t sent`, sendError(trouble.error), 'error');
+      onFail?.();
+    }, trouble.delay);
+  };
+
+  /**
    * Save a change to Supabase. The screen updates right away; if saving fails, the change is
    * undone and staff are told why. In demo mode there is nothing to save.
    */
-  const persist = (what: string, run: () => PromiseLike<{ error: { message: string } | null }>, undo: () => void) => {
-    if (!supabase) return;
+  const persist = (what: string, run: () => PromiseLike<{ error: { message: string } | null }>, undo: () => void, onSaved?: () => void) => {
     const fail = (message: string) => {
       undo();
       addToast(`${what} wasn’t saved`, friendlyDbError(message), 'error');
     };
+    // Demo mode: nothing to save, so it counts as saved straight away (unless Developer settings
+    // are pretending the server is slow or failing).
+    if (!supabase) {
+      const trouble = devTrouble();
+      if (!trouble) return onSaved?.();
+      setTimeout(() => (trouble.error ? fail(trouble.error) : onSaved?.()), trouble.delay);
+      return;
+    }
     sendingRef.current += 1; // a refresh waits until this is saved
     Promise.resolve(run())
       .finally(() => {
         sendingRef.current -= 1;
       })
       .then(
-        ({ error }) => error && fail(error.message),
+        ({ error }) => (error ? fail(error.message) : onSaved?.()),
         (e: unknown) => fail(e instanceof Error ? e.message : String(e)),
       );
   };
@@ -756,10 +921,9 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
       if (data.session && data.user) {
         // The ID goes in the person's own private folder; staff open it to verify them.
-        if (d.idFile) {
-          const ext = d.idFile.name.split('.').pop()?.toLowerCase() || 'jpg';
-          await supabase.storage.from('uploads').upload(`${data.user.id}/valid-id.${ext}`, d.idFile, { upsert: true });
-        }
+        // If it doesn't go through (or email confirmation means there's no session yet), the
+        // "Almost there" screen asks for it again after they sign in.
+        if (d.idFile) await uploadIdPhoto(data.user.id, d.idFile).catch(() => undefined);
         // Show the thank-you screen; they sign in themselves afterwards.
         await supabase.auth.signOut();
       }
@@ -786,7 +950,11 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     holdAuth.current = false;
     clearResetLinkFromAddress();
     setPasswordRecovery(false);
-    enterAs(await loadProfile(data.user), true);
+    try {
+      enterAs(await loadProfile(data.user), true);
+    } catch {
+      return 'Your new password is saved. Sign in with it now.';
+    }
     return null;
   };
 
@@ -824,7 +992,11 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     );
   };
 
-  const createDocumentRequest = (data: Partial<DocumentRequest>, files?: { validId?: File | null }): DocumentRequest => {
+  const createDocumentRequest = (
+    data: Partial<DocumentRequest>,
+    files?: { validId?: File | null },
+    onResult?: (saved: DocumentRequest | null) => void,
+  ): DocumentRequest => {
     // Connected: the database gives the reference number and QR code.
     const refNum = usingSupabase ? 'Saving…' : `REQ-2026-${Math.floor(1000 + Math.random() * 9000)}`;
     const verCode = usingSupabase ? '' : `VER-B4A-${Math.floor(10000 + Math.random() * 90000)}-${Math.floor(10 + Math.random() * 90)}`;
@@ -836,8 +1008,9 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       documentTitle: data.documentTitle || 'Barangay Clearance',
       residentId: data.residentId || currentUser.residentId || (usingSupabase ? '' : 'res-001'),
       residentName: data.residentName || currentUser.name,
-      purok: data.purok || 'Purok 2 - Riverside',
-      contactNumber: data.contactNumber || '0917-555-0123',
+      // Connected: the database fills the name and purok from the resident record.
+      purok: data.purok || (usingSupabase ? '' : 'Purok 2 - Riverside'),
+      contactNumber: data.contactNumber || currentUser.mobile || (usingSupabase ? '' : '0917-555-0123'),
       purpose: data.purpose || 'General Requirement',
       status: 'submitted',
       submittedAt: new Date().toLocaleString('en-US', { hour12: true, month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
@@ -856,21 +1029,6 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
 
     setDocumentRequests((prev) => [newReq, ...prev]);
-
-    // Also auto-generate a queue ticket if express counter or scheduled for today
-    if (data.processingMethod === 'express_counter') {
-      createQueueTicket({
-        residentName: newReq.residentName,
-        residentId: newReq.residentId,
-        serviceTitle: newReq.documentTitle,
-        documentType: newReq.documentType,
-        isSenior: false,
-        isPWD: false,
-        isPregnant: false,
-        isEmergency: false,
-        hasAppointment: true
-      });
-    }
 
     if (supabase) {
       sendNew(
@@ -891,17 +1049,30 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             .single();
         },
         (r) => ({ referenceNumber: r.reference_number, verificationCode: r.verification_code, fee: Number(r.fee), documentTitle: r.document_title, submittedAt: r.submitted_at, updatedAt: r.updated_at, requirementsSubmitted: r.requirements_submitted }),
-        (saved) => addToast('Request submitted', `Reference ${saved.referenceNumber}. You can follow it in My Requests.`, 'success'),
-      );
+        (saved) => addToast('Request sent', `Reference ${saved.referenceNumber}. Follow it in My Requests.`, 'success'),
+      ).then((saved) => onResult?.(saved ? { ...newReq, ...saved } : null));
       return newReq;
     }
-    logAudit('Submitted Document Request', 'Documents', `Reference ${refNum} for ${newReq.residentName} (${newReq.documentTitle})`);
-    addToast('Request submitted', `Reference ${refNum}. You can follow it in My Requests.`, 'success');
+    demoSend('The request', setDocumentRequests, newReq.id, () => {
+      logAudit('Submitted Document Request', 'Documents', `Reference ${refNum} for ${newReq.residentName} (${newReq.documentTitle})`);
+      addToast('Request sent', `Reference ${refNum}. Follow it in My Requests.`, 'success');
+      onResult?.(newReq);
+    }, () => onResult?.(null));
     return newReq;
   };
 
   const updateDocumentRequestStatus = (id: string, status: RequestStatus, staffNotes?: string, rejectionReason?: string) => {
     const beforeDoc = documentRequests.find((r) => r.id === id);
+    const ref = beforeDoc?.referenceNumber ?? id;
+    const statusLabels: Record<RequestStatus, string> = {
+      submitted: 'Submitted',
+      under_review: 'Under Review',
+      approved: 'Approved',
+      ready_for_release: 'Ready for Release',
+      completed: 'Completed',
+      rejected: 'Rejected',
+      returned: 'Returned for correction'
+    };
     persist(
       'The request',
       () =>
@@ -917,6 +1088,10 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           })
           .eq('id', id),
       () => setDocumentRequests((prev) => prev.map((r) => (r.id === id && beforeDoc ? beforeDoc : r))),
+      () => {
+        logAudit(`Updated Document Status to ${statusLabels[status]}`, 'Documents', `Request ${ref}. Staff: ${currentUser.name}`);
+        addToast(`${ref}: ${statusLabels[status].toLowerCase()}`, 'The resident can see it now.', 'success');
+      },
     );
     setDocumentRequests((prev) =>
       prev.map((req) => {
@@ -936,19 +1111,6 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       })
     );
 
-    const statusLabels: Record<RequestStatus, string> = {
-      submitted: 'Submitted',
-      under_review: 'Under Review',
-      approved: 'Approved',
-      ready_for_release: 'Ready for Release',
-      completed: 'Completed',
-      rejected: 'Rejected',
-      returned: 'Returned for correction'
-    };
-
-    const ref = documentRequests.find((r) => r.id === id)?.referenceNumber ?? id;
-    logAudit(`Updated Document Status to ${statusLabels[status]}`, 'Documents', `Request ${ref}. Staff: ${currentUser.name}`);
-    addToast(`${ref}: ${statusLabels[status].toLowerCase()}`, 'The resident will see the update in My Requests.', 'success');
   };
 
   const resubmitDocumentRequest = (
@@ -971,7 +1133,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                 : req.requirementsSubmitted,
               status: 'submitted',
               updatedAt: now,
-              staffNotes: changes.note ? `Resident: ${changes.note}` : undefined,
+              residentNote: changes.note?.trim() || undefined,
             }
           : req,
       ),
@@ -989,7 +1151,17 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             const path = await uploadFile(newIdFile, 'requests', id);
             reqs = reqs.map((r) => (/\bid\b/i.test(r.name) ? { ...r, submitted: true, verified: false, filePath: path } : r));
           }
-          return supabase!.from('document_requests').update({ purpose: changes.purpose ?? before.purpose, requirements_submitted: reqs, status: 'submitted' }).eq('id', id);
+          return supabase!
+            .from('document_requests')
+            .update({
+              purpose: changes.purpose ?? before.purpose,
+              contact_number: changes.contactNumber ?? before.contactNumber,
+              ...(changes.appointmentDate ? { appointment_date: changes.appointmentDate } : {}),
+              resident_note: changes.note?.trim() || null,
+              requirements_submitted: reqs,
+              status: 'submitted',
+            })
+            .eq('id', id);
         },
         () => setDocumentRequests(prev => prev.map(r => (r.id === id ? before : r))),
       );
@@ -1008,121 +1180,6 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     logAudit('Assigned Document Request', 'Documents', `Request ${ref} assigned to ${staffName} by ${currentUser.name}`);
   };
 
-  const calculatePriority = (params: {
-    isSenior?: boolean;
-    isPWD?: boolean;
-    isPregnant?: boolean;
-    isEmergency?: boolean;
-    hasAppointment?: boolean;
-  }) => {
-    let score = 20; // baseline wait score
-    const factors: { factor: string; points: number; description: string }[] = [
-      { factor: 'Base Citizen Queue', points: 20, description: 'General citizen arrival order' }
-    ];
-
-    if (params.isEmergency) {
-      score += 50;
-      factors.push({ factor: 'Emergency Medical / Urgent', points: 50, description: 'Urgent hospital or crisis endorsement' });
-    }
-    if (params.isSenior) {
-      score += 30;
-      factors.push({ factor: 'Senior Citizen Priority (RA 9994)', points: 30, description: 'Senior citizen lane entitlement' });
-    }
-    if (params.isPWD) {
-      score += 30;
-      factors.push({ factor: 'PWD Priority (RA 7277)', points: 30, description: 'Magna Carta for Persons with Disability' });
-    }
-    if (params.isPregnant) {
-      score += 25;
-      factors.push({ factor: 'Expectant Mother Priority', points: 25, description: 'Maternal health convenience lane' });
-    }
-    if (params.hasAppointment) {
-      score += 15;
-      factors.push({ factor: 'Online Scheduled Appointment', points: 15, description: 'Pre-booked time window via eKapitan portal' });
-    }
-
-    return { score, factors };
-  };
-
-  const createQueueTicket = (data: Partial<QueueTicket>): QueueTicket => {
-    const nextNum = 'Q-' + (100 + queueTickets.length + 1);
-    const { score, factors } = calculatePriority({
-      isSenior: data.isSenior,
-      isPWD: data.isPWD,
-      isPregnant: data.isPregnant,
-      isEmergency: data.isEmergency,
-      hasAppointment: data.hasAppointment
-    });
-
-    const newTicket: QueueTicket = {
-      id: 'q-' + Date.now(),
-      ticketNumber: nextNum,
-      residentName: data.residentName || 'Citizen Visitor',
-      residentId: data.residentId,
-      serviceTitle: data.serviceTitle || 'General Barangay Inquiry',
-      documentType: data.documentType,
-      priorityScore: score,
-      priorityFactors: factors,
-      isSenior: !!data.isSenior,
-      isPWD: !!data.isPWD,
-      isPregnant: !!data.isPregnant,
-      isEmergency: !!data.isEmergency,
-      hasAppointment: !!data.hasAppointment,
-      status: 'waiting',
-      issuedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      estimatedWaitMinutes: Math.max(3, Math.round((100 - score) / 5))
-    };
-
-    setQueueTickets((prev) => [...prev, newTicket]);
-    logAudit('Generated Queue Ticket', 'Queue', `Ticket ${nextNum} for ${newTicket.residentName} (Priority: ${score})`);
-    addToast(`Queue Ticket Issued: ${nextNum}`, `Estimated wait: ~${newTicket.estimatedWaitMinutes} minutes.`, 'info');
-    return newTicket;
-  };
-
-  const callQueueTicket = (ticketId: string, counterNumber: number = 1) => {
-    setQueueTickets((prev) =>
-      prev.map((t) => {
-        if (t.id === ticketId) {
-          return {
-            ...t,
-            status: 'in_service',
-            calledAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            counterNumber
-          };
-        }
-        return t;
-      })
-    );
-    const ticket = queueTickets.find((t) => t.id === ticketId);
-    logAudit('Called Queue Ticket', 'Queue', `Ticket ${ticket?.ticketNumber} to Counter ${counterNumber}`);
-    addToast(`Calling ${ticket?.ticketNumber}`, `Resident: ${ticket?.residentName} to Counter ${counterNumber}`, 'info');
-  };
-
-  const completeQueueTicket = (ticketId: string) => {
-    setQueueTickets((prev) =>
-      prev.map((t) => {
-        if (t.id === ticketId) {
-          return {
-            ...t,
-            status: 'completed',
-            completedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-          };
-        }
-        return t;
-      })
-    );
-    const ticket = queueTickets.find((t) => t.id === ticketId);
-    logAudit('Completed Queue Service', 'Queue', `Ticket ${ticket?.ticketNumber} served successfully.`);
-    addToast('Service Completed', `Ticket ${ticket?.ticketNumber} marked as served.`, 'success');
-  };
-
-  const dismissQueueTicket = (ticketId: string) => {
-    setQueueTickets((prev) =>
-      prev.map((t) => (t.id === ticketId ? { ...t, status: 'no_show' } : t))
-    );
-    addToast('Ticket Marked as No Show', 'Ticket skipped and archived.', 'warning');
-  };
-
   const createIncidentReport = (data: Partial<IncidentReport>, files?: File[]): IncidentReport => {
     const refNum = usingSupabase ? 'Saving…' : `INC-2026-${Math.floor(1000 + Math.random() * 9000)}`;
     const newInc: IncidentReport = {
@@ -1132,7 +1189,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       title: data.title || 'Barangay Concern Report',
       description: data.description || '',
       location: data.location || 'Not given',
-      purok: data.purok || 'Purok 1 - Centro',
+      purok: data.purok || (usingSupabase ? '' : 'Purok 1 - Centro'),
       incidentDateTime: data.incidentDateTime || new Date().toISOString().substring(0, 16).replace('T', ' '),
       reporterName: data.isAnonymous ? 'Anonymous Resident' : (data.reporterName || currentUser.name),
       reporterContact: data.isAnonymous ? '' : (data.reporterContact || currentUser.email),
@@ -1161,17 +1218,19 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           const uploads = await Promise.allSettled((files ?? []).map((f) => uploadFile(f, 'reports')));
           const attachmentPaths = uploads.flatMap((u) => (u.status === 'fulfilled' ? [u.value] : []));
           const failed = uploads.filter((u) => u.status === 'rejected').length;
-          if (failed) addToast(failed === 1 ? 'A photo wasn’t attached' : `${failed} photos weren’t attached`, 'Your report was still sent. You can show the photo to staff at the hall.', 'warning');
+          if (failed) addToast(failed === 1 ? 'A photo wasn’t attached' : `${failed} photos weren’t attached`, 'The report was still sent. Show the photo at the hall.', 'warning');
           const result = await supabase!.rpc('file_report', { report: toReportRpc({ ...newInc, attachmentPaths }) });
           return { ...result, data: result.data ? { ref: result.data as string, attachmentPaths } : null };
         },
         (r: { ref: string; attachmentPaths: string[] }) => ({ referenceNumber: r.ref, attachmentPaths: r.attachmentPaths }),
-        (saved) => addToast('Report submitted', `Tracking number ${saved.referenceNumber}. Barangay staff will review it.`, 'success'),
+        (saved) => addToast('Report sent', `Tracking number ${saved.referenceNumber}.`, 'success'),
       );
       return newInc;
     }
-    logAudit('Submitted Community Incident Report', 'Records', `Incident Ref ${refNum}: ${newInc.title}`);
-    addToast('Report submitted', `Tracking number ${refNum}. Barangay staff will review it.`, 'success');
+    demoSend('The report', setIncidents, newInc.id, () => {
+      logAudit('Submitted Community Incident Report', 'Records', `Incident Ref ${refNum}: ${newInc.title}`);
+      addToast('Report sent', `Tracking number ${refNum}.`, 'success');
+    });
     return newInc;
   };
 
@@ -1181,17 +1240,25 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const entry = { status, updatedAt: new Date().toISOString(), updatedBy: currentUser.name, note };
       persist(
         'The report update',
-        () =>
-          supabase!
+        async () => {
+          const { data: latest, error: readError } = await supabase!.from('incident_reports').select('status_history').eq('id', id).single();
+          if (readError) return { error: readError };
+          const history = Array.isArray(latest?.status_history) ? latest.status_history : beforeInc.statusHistory;
+          return supabase!
             .from('incident_reports')
             .update({
               status,
-              status_history: [...beforeInc.statusHistory, entry],
+              status_history: [...history, entry],
               ...(assignedTo ? { assigned_to: assignedTo } : {}),
               ...(status === 'resolved' ? { resolution_summary: note } : {}),
             })
-            .eq('id', id),
+            .eq('id', id);
+        },
         () => setIncidents((prev) => prev.map((i) => (i.id === id ? beforeInc : i))),
+        () => {
+          logAudit(`Updated Incident Status to ${status}`, 'Records', `Incident ${beforeInc.referenceNumber}. Staff: ${currentUser.name}`);
+          addToast(`${beforeInc.referenceNumber} updated`, 'The resident can see it now.', 'success');
+        },
       );
     }
     setIncidents((prev) =>
@@ -1217,16 +1284,13 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return inc;
       })
     );
-    const ref = incidents.find((i) => i.id === id)?.referenceNumber ?? id;
-    logAudit(`Updated Incident Status to ${status}`, 'Records', `Incident ${ref}. Staff: ${currentUser.name}`);
-    addToast(`${ref} updated`, 'The resident will see the update in their report progress.', 'success');
   };
 
   /** Staff-only note on a report. Never shown to residents. */
   const setIncidentInternalNote = (id: string, note: string) => {
     const beforeInc = incidents.find((i) => i.id === id);
     setIncidents((prev) => prev.map((inc) => (inc.id === id ? { ...inc, internalNotes: note } : inc)));
-    persist('The staff note', () => supabase!.from('incident_reports').update({ internal_notes: note }).eq('id', id), () =>
+    persist('The staff note', () => saveReportNote(id, note), () =>
       setIncidents((prev) => prev.map((i) => (i.id === id && beforeInc ? beforeInc : i))),
     );
     const ref = incidents.find((i) => i.id === id)?.referenceNumber ?? id;
@@ -1272,7 +1336,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setDuplicateFlags((prev) => [newFlag, ...prev]);
       addToast(
         'Possible duplicate record',
-        `A similar record exists for ${match.firstName} ${match.lastName}. It was flagged for staff review; nothing was merged.`,
+        `Similar to ${match.firstName} ${match.lastName}. Flagged for review; nothing merged.`,
         'warning'
       );
     }
@@ -1338,7 +1402,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setServices((prev) => [...prev, item]);
     persist('The service', () => supabase!.from('services').insert(toService(item)), () => setServices((prev) => prev.filter((s) => s.id !== item.id)));
     logAudit('Added Service', 'Configuration', `${item.title} (fee ${item.fee}). By ${currentUser.name}`);
-    addToast('Service added', `${item.title} ${item.availableOnline ? 'can now be requested online' : 'is saved but hidden from residents'}.`, 'success');
+    addToast('Service added', `${item.title} ${item.availableOnline ? 'is open for online requests' : 'is hidden from residents'}.`, 'success');
     return item;
   };
 
@@ -1349,7 +1413,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setServices((prev) => prev.map((s) => (s.id === id && before ? before : s))),
     );
     logAudit('Updated Service', 'Configuration', `${before?.title ?? id}: ${Object.keys(updates).join(', ')} changed. By ${currentUser.name}`);
-    addToast('Service saved', `${before?.title ?? 'The service'} was updated.`, 'success');
+    addToast('Service saved', `${before?.title ?? 'The service'} updated.`, 'success');
   };
 
   /** Staff edit of a resident record (audit-logged). */
@@ -1360,7 +1424,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setResidents((prev) => prev.map((x) => (x.id === id && r ? r : x))),
     );
     logAudit('Updated Resident Record', 'Records', `${r?.residentNumber ?? id} (${Object.keys(updates).join(', ')}). Staff: ${currentUser.name}`);
-    addToast('Resident record saved', `${r ? `${r.firstName} ${r.lastName}` : 'The record'} was updated.`, 'success');
+    addToast('Resident record saved', `${r ? `${r.firstName} ${r.lastName}` : 'The record'} updated.`, 'success');
   };
 
   /** Data Privacy Act: every time staff open a resident record, it is written to the audit log. */
@@ -1389,15 +1453,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       })
     );
     logAudit(`Resolved Duplicate Advisory (${resolution})`, 'Records', `Flag ID ${flagId}. Reviewer: ${currentUser.name}. Notes: ${notes}`);
-    addToast('Duplicate Advisory Resolved', `Action recorded: ${resolution.replace('_', ' ')}`, 'success');
-  };
-
-  const updatePriorityConfig = (id: string, updates: Partial<PriorityCriteriaConfig>) => {
-    setPriorityCriteria((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, ...updates } : c))
-    );
-    logAudit('Updated Priority Criteria', 'Configuration', `Modified criterion ${id}: ${JSON.stringify(updates)}`);
-    addToast('Priority Weight Updated', 'Queue calculation formula updated.', 'info');
+    addToast('Duplicate resolved', `Marked ${resolution.replace('_', ' ')}.`, 'success');
   };
 
   const addKnowledgeItem = (item: Omit<KnowledgeBaseItem, 'id' | 'lastUpdated'>) => {
@@ -1409,7 +1465,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setKnowledgeBase((prev) => [newItem, ...prev]);
     persist('The answer', () => supabase!.from('knowledge_base').insert(toKnowledge(newItem)), () => setKnowledgeBase((prev) => prev.filter((k) => k.id !== newItem.id)));
     logAudit('Added AI Knowledge Item', 'Configuration', `New FAQ added: "${item.question}"`);
-    addToast('Knowledge Base Updated', 'AI Citizen Assistant will now incorporate this entry.', 'success');
+    addToast('Answer added', 'Ask Kap can use it now.', 'success');
   };
 
   const updateKnowledgeItem = (id: string, updates: Partial<KnowledgeBaseItem>) => {
@@ -1421,7 +1477,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       prev.map((item) => (item.id === id ? { ...item, ...updates, lastUpdated: new Date().toISOString().split('T')[0] } : item))
     );
     logAudit('Updated AI Knowledge Item', 'Configuration', `Edited FAQ item ${id}`);
-    addToast('Knowledge Base Entry Updated', 'Changes saved successfully.', 'success');
+    addToast('Answer saved', 'Ask Kap uses the new wording.', 'success');
   };
 
   const removeKnowledgeItem = (id: string) => {
@@ -1429,7 +1485,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setKnowledgeBase((prev) => prev.filter((k) => k.id !== id));
     persist('Removing the answer', () => supabase!.from('knowledge_base').delete().eq('id', id), () => item && setKnowledgeBase((prev) => [item, ...prev]));
     logAudit('Removed AI Knowledge Item', 'Configuration', `"${item?.question ?? id}" removed by ${currentUser.name}`);
-    addToast('Answer removed', 'Ka-Barangay AI will no longer use it.', 'success');
+    addToast('Answer removed', 'Ask Kap won’t use it.', 'success');
   };
 
   const updateAppointmentStatus = (id: string, status: Appointment['status']) => {
@@ -1441,7 +1497,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     logAudit('Updated Hall Visit', 'Queue', `Visit ${before?.referenceNumber ?? id} set to ${status}. Staff: ${currentUser.name}`);
     addToast(
       status === 'cancelled' ? 'Visit cancelled' : 'Visit marked done',
-      status === 'cancelled' ? `${before?.residentName ?? 'The resident'} will see it in their notifications.` : `${before?.residentName ?? 'The resident'} came to the hall.`,
+      status === 'cancelled' ? `${before?.residentName ?? 'The resident'} will be told.` : `${before?.residentName ?? 'The resident'} came to the hall.`,
       'success',
     );
   };
@@ -1493,12 +1549,14 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           return supabase!.from('print_requests').insert(toPrintInsert({ ...newReq, filePath })).select('reference_number, submitted_at, file_path').single();
         },
         (r) => ({ referenceNumber: r.reference_number, submittedAt: r.submitted_at, filePath: r.file_path ?? undefined }),
-        (saved) => addToast('Print request submitted', `Reference ${saved.referenceNumber}. We will tell you when it is ready.`, 'success'),
+        (saved) => addToast('Print request sent', `Reference ${saved.referenceNumber}. We’ll tell you when it’s ready.`, 'success'),
       );
       return newReq;
     }
-    logAudit('Submitted Print Request', 'Documents', `Reference ${refNum} for ${newReq.residentName} (${newReq.pages} pages x ${newReq.copies})`);
-    addToast('Print request submitted', `Reference ${refNum}. We will tell you when it is ready.`, 'success');
+    demoSend('The print request', setPrintRequests, newReq.id, () => {
+      logAudit('Submitted Print Request', 'Documents', `Reference ${refNum} for ${newReq.residentName} (${newReq.pages} pages x ${newReq.copies})`);
+      addToast('Print request sent', `Reference ${refNum}. We’ll tell you when it’s ready.`, 'success');
+    });
     return newReq;
   };
 
@@ -1529,7 +1587,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       rejected: 'not accepted',
     };
     logAudit('Updated Print Request', 'Documents', `Print request ${ref} set to ${status}. Staff: ${currentUser.name}`);
-    addToast(`${ref}: ${labels[status]}`, 'The resident will see the update in My Requests.', 'success');
+    addToast(`${ref}: ${labels[status]}`, 'The resident can see it now.', 'success');
   };
 
   const createCourtReservation = (data: Pick<CourtReservation, 'date' | 'slotId' | 'activity'>): CourtReservation => {
@@ -1551,13 +1609,15 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         newRes.id,
         () => supabase!.from('court_reservations').insert(toCourtInsert(newRes)).select('reference_number, submitted_at').single(),
         (r) => ({ referenceNumber: r.reference_number, submittedAt: r.submitted_at }),
-        (saved) => addToast('Reservation request sent', `Reference ${saved.referenceNumber}. We will tell you once the barangay approves it.`, 'success'),
+        (saved) => addToast('Booking request sent', `Reference ${saved.referenceNumber}. We’ll tell you once it’s approved.`, 'success'),
       );
       return newRes;
     }
     const slot = COURT_SLOTS.find((s) => s.id === data.slotId);
-    logAudit('Submitted Court Reservation', 'Queue', `Reservation ${refNum} on ${data.date} (${slot?.label ?? data.slotId})`);
-    addToast('Reservation request sent', `Reference ${refNum}. We will tell you once the barangay approves it.`, 'success');
+    demoSend('The court request', setCourtReservations, newRes.id, () => {
+      logAudit('Submitted Court Reservation', 'Queue', `Reservation ${refNum} on ${data.date} (${slot?.label ?? data.slotId})`);
+      addToast('Booking request sent', `Reference ${refNum}. We’ll tell you once it’s approved.`, 'success');
+    });
     return newRes;
   };
 
@@ -1569,7 +1629,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     );
     const ref = courtReservations.find((r) => r.id === id)?.referenceNumber ?? id;
     logAudit('Updated Court Reservation', 'Queue', `Court reservation ${ref} set to ${status}. Staff: ${currentUser.name}`);
-    addToast(`${ref}: ${status}`, 'The resident will see the update in My Requests.', 'success');
+    addToast(`${ref}: ${status}`, 'The resident can see it now.', 'success');
   };
 
   const closeCourtDate = (date: string, reason: string) => {
@@ -1597,7 +1657,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     logAudit('Closed Court Date', 'Configuration', `Court closed on ${date}: ${reason}. ${affected.length} booking(s) cancelled. Staff: ${currentUser.name}`);
     addToast(
       'Court closed for that day',
-      affected.length ? `${affected.length} booking${affected.length === 1 ? ' was' : 's were'} cancelled and the residents will be told why.` : 'Residents can no longer book it.',
+      affected.length ? `${affected.length} booking${affected.length === 1 ? '' : 's'} cancelled. Residents will be told why.` : 'Residents can’t book it.',
       'success'
     );
   };
@@ -1642,7 +1702,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       () => setPersonnel((prev) => prev.filter((x) => x.id !== p.id)),
     );
     logAudit('Added Staff Account', 'Security', `${p.name} (${p.position}), role ${p.role}, access: ${p.access.join(', ')}. By ${currentUser.name}`);
-    addToast('Staff account added', `${p.name} can now be assigned work.`, 'success');
+    addToast('Staff account added', `${p.name} can be assigned work.`, 'success');
     return p;
   };
 
@@ -1662,7 +1722,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setPersonnel((prev) => prev.map((x) => (x.id === id ? { ...x, accountLinked: linked } : x)));
         addToast(
           linked ? 'Account linked' : 'No account with that email yet',
-          linked ? `${p.name} can now sign in as staff.` : `Ask ${p.name} to sign up in the app with ${p.email}, then try again.`,
+          linked ? `${p.name} can sign in as staff.` : `Ask ${p.name} to sign up with ${p.email}, then try again.`,
           linked ? 'success' : 'warning',
         );
       });
@@ -1681,7 +1741,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       () => setPersonnel((prev) => prev.map((p) => (p.id === id && before ? before : p))),
     );
     logAudit('Updated Staff Account', 'Security', `${before?.name ?? id}: ${Object.keys(updates).join(', ')} changed. By ${currentUser.name}`);
-    addToast('Staff account saved', `${before?.name ?? 'The account'} was updated.`, 'success');
+    addToast('Staff account saved', `${before?.name ?? 'The account'} updated.`, 'success');
   };
 
   const readKey = `ekapitan:read:${currentUser.id}`;
@@ -1723,10 +1783,10 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         residentId: data.resident_id ?? undefined,
       }));
       if (data.verification_status === 'verified') {
-        addToast('Your account is verified', 'You can now use every service, including document requests.', 'success');
+        addToast('Account verified', 'Every service is open to you now.', 'success');
         reloadResidents(); // their own resident record is now readable
       } else if (data.verification_status === 'rejected') {
-        addToast('We couldn’t verify your account', data.rejection_reason || 'Please visit the barangay hall with a valid ID.', 'warning');
+        addToast('Account not verified', data.rejection_reason || 'Visit the barangay hall with a valid ID.', 'warning');
       }
     };
     const timer = setInterval(check, 60_000);
@@ -1761,7 +1821,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setOfficials((prev) => prev.map((o) => (o.id === id && before ? before : o))),
     );
     logAudit('Update Official', 'Records', `Updated official record for ID: ${id}`);
-    addToast('Official Updated', 'The barangay official record has been updated successfully.', 'success');
+    addToast('Official saved', 'The directory shows the change.', 'success');
   };
 
   const addOfficial = (data: Omit<Official, 'id'>) => {
@@ -1772,7 +1832,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setOfficials((prev) => [...prev, newOfficial]);
     persist('The official', () => supabase!.from('officials').insert(toOfficial(newOfficial)), () => setOfficials((prev) => prev.filter((o) => o.id !== newOfficial.id)));
     logAudit('Add Official', 'Records', `Added new official: ${data.name}`);
-    addToast('Official Added', 'A new barangay official has been added to the directory.', 'success');
+    addToast('Official added', 'Shown in the directory.', 'success');
     return newOfficial;
   };
 
@@ -1792,16 +1852,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setAnnouncements((prev) => prev.filter((a) => a.id !== newAnnouncement.id)),
     );
     logAudit('Add Announcement', 'Configuration', `Created announcement: ${data.title}`);
-    addToast('Announcement Posted', 'The advisory is now visible to the public.', 'success');
-  };
-
-  const callNextQueueTicket = (counterNumber: number) => {
-    const nextTicket = queueTickets.find(t => t.status === 'waiting');
-    if (nextTicket) {
-      callQueueTicket(nextTicket.id, counterNumber);
-    } else {
-      addToast('Queue Empty', 'There are no waiting tickets in the queue.', 'info');
-    }
+    addToast('Announcement posted', 'Residents can see it now.', 'success');
   };
 
   return (
@@ -1812,7 +1863,6 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         isAuthenticated,
         setIsAuthenticated,
         currentRole,
-        setCurrentRole,
         currentUser,
         switchUserRole,
         usingSupabase,
@@ -1833,18 +1883,15 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         duplicateFlags,
         officials,
         documentRequests,
-        queueTickets,
         incidents,
         appointments,
         announcements,
         auditLogs,
         knowledgeBase,
-        priorityCriteria,
         createDocumentRequest,
         updateDocumentRequestStatus,
         assignDocumentRequest,
         resubmitDocumentRequest,
-        barangayStaff: personnel.filter((p) => p.status === 'active').map((p) => p.name),
         staffFor: (area: AccessArea) => personnel.filter((p) => p.status === 'active' && p.access.includes(area)).map((p) => p.name),
         personnel,
         addPersonnel,
@@ -1853,11 +1900,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         staffInvites,
         createStaffInvite,
         myAccess,
-        createQueueTicket,
-        callQueueTicket,
-        callNextQueueTicket,
-        completeQueueTicket,
-        dismissQueueTicket,
+        devActions,
         createIncidentReport,
         updateIncidentReportStatus,
         setIncidentInternalNote,
@@ -1868,7 +1911,6 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         addService,
         updateService,
         recordResidentAccess,
-        updatePriorityConfig,
         addKnowledgeItem,
         updateKnowledgeItem,
         removeKnowledgeItem,
@@ -1887,8 +1929,6 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         readNotificationIds,
         logAudit,
         markNotificationsRead,
-        smsUpdates,
-        setSmsUpdates,
         updateResidentContact,
         createAnnouncement,
         updateOfficial,

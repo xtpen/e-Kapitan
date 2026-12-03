@@ -13,7 +13,6 @@ import { ReturnedFixSheet } from './ReturnedFixSheet';
 import { useLanguage, useT, type Vars } from '../../i18n';
 
 /* Older imports still point here; the helpers live in requestProgress.tsx. */
-export { CLAIM_HOURS, CLAIM_HOURS_INLINE, CLAIM_PLACE, ProgressBar, requestProgress } from './requestProgress';
 export type { RequestProgress } from './requestProgress';
 
 /*
@@ -61,7 +60,7 @@ const documentStages = (d: DocumentRequest, t: (s: string, v?: Vars) => string):
     ];
   }
   const current = order.indexOf(d.status);
-  return order.map((s, i) => ({
+  return order.map((_, i) => ({
     label: labels[i],
     tone: i === 1 ? 'info' : 'success',
     reached: i <= current,

@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { useCallback } from 'react';
 import { usePreferences } from '../context/PreferencesContext';
+import { getDevFlags, UNTRANSLATED_MARK, useDevFlags } from '../lib/devTools';
 
 /*
  * Resident portal translations (Account → Display & accessibility → Language).
@@ -24,13 +25,18 @@ export type Vars = Record<string, string | number>;
 const fill = (text: string, vars?: Vars) => (vars ? text.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m)) : text);
 
 /** Translate outside React (e.g. in plain helper functions that receive the language). */
-export const translate = (lang: 'en' | 'fil', text: string, vars?: Vars) => fill(lang === 'fil' ? FIL[text] ?? text : text, vars);
+export const translate = (lang: 'en' | 'fil', text: string, vars?: Vars) =>
+  fill(lang === 'fil' ? FIL[text] ?? (import.meta.env.DEV && getDevFlags().markUntranslated ? UNTRANSLATED_MARK + text : text) : text, vars);
 
 /** t(english, vars?) for the current language. */
 export const useT = () => {
   const { prefs } = usePreferences();
   const lang = prefs.language;
-  return useCallback((text: string, vars?: Vars) => translate(lang, text, vars), [lang]);
+  // Developer → "Highlight untranslated text": re-translate when it's switched (constant per build).
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  const mark = import.meta.env.DEV ? useDevFlags().markUntranslated : false;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useCallback((text: string, vars?: Vars) => translate(lang, text, vars), [lang, mark]);
 };
 
 /** The current language code. */

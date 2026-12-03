@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CircleAlert, CircleCheck, CircleX } from 'lucide-react';
+import { CircleAlert, CircleCheck, CircleX, WifiOff } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import type { DocumentRequest } from '../../types';
 import { usingSupabase } from '../../lib/supabase';
@@ -17,7 +17,8 @@ const SAMPLE_CODE = 'VER-B4A-78921-99';
 type Outcome =
   | { kind: 'valid'; doc: DocumentRequest }
   | { kind: 'not_issued'; doc: DocumentRequest }
-  | { kind: 'not_found'; looksLikeReference: boolean };
+  | { kind: 'not_found'; looksLikeReference: boolean }
+  | { kind: 'offline' };
 
 /** Label / value row in the result. */
 const Row: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
@@ -55,7 +56,7 @@ export const DocumentVerification: React.FC = () => {
       setOutcome(doc ? { kind: ISSUED.includes(doc.status) ? 'valid' : 'not_issued', doc } : { kind: 'not_found', looksLikeReference: /^REQ-/.test(clean) });
     const doc = documentRequests.find(d => d.verificationCode.toUpperCase() === clean);
     // Connected: any document the barangay issued, not just ones on this device.
-    if (!doc && usingSupabase && !/^REQ-/.test(clean)) verifyDocument(raw).then(show, () => show(null));
+    if (!doc && usingSupabase && !/^REQ-/.test(clean)) verifyDocument(raw).then(show, () => setOutcome({ kind: 'offline' }));
     else show(doc);
   };
 
@@ -133,6 +134,8 @@ export const DocumentVerification: React.FC = () => {
             )}
             {outcome.kind === 'not_issued' &&
               head('amber', <CircleAlert />, t('Not ready yet'), t('This request is still being worked on. The paper is not valid yet.'))}
+            {outcome.kind === 'offline' &&
+              head('gray', <WifiOff />, t('We can’t reach the barangay right now'), t('Check your internet connection, then try again.'))}
             {outcome.kind === 'not_found' &&
               head(
                 'red',

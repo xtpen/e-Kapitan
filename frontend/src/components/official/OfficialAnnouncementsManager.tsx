@@ -1,15 +1,6 @@
 import React, { useState } from 'react';
 import { useBarangay } from '../../context/BarangayContext';
-import { 
-  Building, 
-  PlusCircle, 
-  Calendar, 
-  AlertTriangle, 
-  Send, 
-  CheckCircle2, 
-  Megaphone,
-  Pin
-} from 'lucide-react';
+import { Megaphone, PlusCircle } from 'lucide-react';
 
 export const OfficialAnnouncementsManager: React.FC = () => {
   const { announcements, createAnnouncement, largeTextMode, currentRole } = useBarangay();

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Printer, X } from 'lucide-react';
+import { useBackToClose } from '../../lib/backStack';
 import { useBarangay } from '../../context/BarangayContext';
 import type { DocumentRequest } from '../../types';
 import { Button, StatusPill, documentStatus, formatPeso } from '../ui';
@@ -56,6 +57,7 @@ const Seal: React.FC<{ label: string }> = ({ label }) => (
 export const OfficialDocumentTemplate: React.FC<Props> = ({ document: doc, onClose }) => {
   const { officials, services } = useBarangay();
   const closeRef = useRef<HTMLButtonElement>(null);
+  useBackToClose(true, onClose);
 
   const service = services.find(s => s.id === doc.documentType);
   const title = TITLES[doc.documentType] ?? 'Barangay Certification';

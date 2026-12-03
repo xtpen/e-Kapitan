@@ -51,6 +51,8 @@ const lazyNamed = <M extends Record<K, React.ComponentType<any>>, K extends keyo
 
 
 // Shared by several roles
+/** Developer page: only built by `npm run dev`; the real app doesn't include it. */
+const DeveloperPage = import.meta.env.DEV ? lazyNamed(() => import('./components/shared/DeveloperPage'), 'DeveloperPage') : null;
 const OfficialDocumentTemplate = lazyNamed(() => import('./components/shared/OfficialDocumentTemplate'), 'OfficialDocumentTemplate');
 const OfficialsDirectory = lazyNamed(() => import('./components/shared/OfficialsDirectory'), 'OfficialsDirectory');
 const KaBarangayAI = lazyNamed(() => import('./components/shared/KaBarangayAI'), 'KaBarangayAI');
@@ -108,7 +110,6 @@ const SuperAdminOnly = lazyNamed(() => import('./components/admin/SuperAdminOnly
 
 const MainAppContent: React.FC = () => {
   const { 
-    isAuthenticated,
     activeTab, 
     setActiveTab, 
     currentRole, 
@@ -162,7 +163,7 @@ const MainAppContent: React.FC = () => {
       setRefreshing(true);
       t = window.setTimeout(() => {
         setRefreshing(false);
-        addToast('Up to date', 'Showing the latest from the barangay.', 'success');
+        addToast('Up to date', '', 'success');
       }, 700);
     };
     window.addEventListener('ekapitan:refresh', onRefresh);
@@ -236,6 +237,13 @@ const MainAppContent: React.FC = () => {
         return <SettingsView />;
       case 'notify_settings':
         return <NotificationSettingsView />;
+      // Testing tools (npm run dev), open to every role.
+      case 'developer':
+        if (DeveloperPage) return <DeveloperPage portal="resident" />;
+        return currentRole === 'guest' ? <GuestHome /> : <ResidentDashboard />;
+      case 'admin_developer':
+        if (DeveloperPage) return <DeveloperPage portal="admin" />;
+        return <AdminOverview />;
       case 'privacy_policy':
       case 'terms':
       case 'privacy_notice':

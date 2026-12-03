@@ -714,7 +714,7 @@ export const LandingPage: React.FC = () => {
                       <span
                         aria-hidden="true"
                         className="w-11 h-11 shrink-0 rounded-full grid place-items-center border-2 border-navy-ink text-navy-ink bg-surface font-display font-semibold
-                          transition-colors duration-500 ease-out-strong group-data-[shown=true]/step:bg-navy group-data-[shown=true]/step:text-white"
+                          transition-colors duration-200 ease-out-strong group-data-[shown=true]/step:bg-navy group-data-[shown=true]/step:text-white"
                         style={{ transitionDelay: `${i * 140 + 200}ms` }}
                       >
                         {i + 1}
