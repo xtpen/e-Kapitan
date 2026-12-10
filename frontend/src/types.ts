@@ -124,6 +124,14 @@ export interface DocumentRequest {
   residentNote?: string;
   verificationCode: string; // Hash for QR verification
   rejectionReason?: string;
+  /** From the resident record when the request was made (lib/priority.ts). */
+  isSenior?: boolean;
+  isPwd?: boolean;
+  /** Marked by staff. */
+  isPregnant?: boolean;
+  /** Why the resident needs it urgently. Counts for priority only once staff confirm it. */
+  urgentReason?: string;
+  emergency?: 'none' | 'requested' | 'confirmed' | 'declined';
   requirementsSubmitted: {
     name: string;
     submitted: boolean;

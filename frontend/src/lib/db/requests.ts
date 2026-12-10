@@ -50,6 +50,11 @@ export const fromDocument = (r: Row): DocumentRequest => ({
   verificationCode: r.verification_code,
   rejectionReason: opt(r.rejection_reason),
   requirementsSubmitted: Array.isArray(r.requirements_submitted) ? r.requirements_submitted : [],
+  isSenior: !!r.is_senior,
+  isPwd: !!r.is_pwd,
+  isPregnant: !!r.is_pregnant,
+  urgentReason: opt(r.urgent_reason),
+  emergency: r.emergency ?? 'none',
 });
 
 /** What a resident sends. Fee, title, status and the QR code are set by the database. */
@@ -70,6 +75,8 @@ export const toDocumentInsert = (d: DocumentRequest) =>
     appointment_date: d.appointmentDate || undefined,
     appointment_time: d.appointmentTime,
     requirements_submitted: d.requirementsSubmitted,
+    // Senior/PWD and the emergency state are set by the database (migrations/012).
+    urgent_reason: d.urgentReason || undefined,
   });
 
 /* ---------- Problem reports ---------- */

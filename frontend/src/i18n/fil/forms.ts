@@ -68,6 +68,12 @@ export default {
   'Tell us what it is for': 'Sabihin kung para saan ito',
   'Weekdays, 1:00 PM to 4:00 PM.': 'Lunes hanggang Biyernes, 1:00 PM hanggang 4:00 PM.',
   'I may get it free': 'Baka libre ito para sa akin',
+  'I need it urgently': 'Kailangan ko ito agad',
+  'For example a hospital stay, a burial or a deadline today. Staff check the reason first.':
+    'Halimbawa: nasa ospital, may burol, o deadline ngayong araw. Titingnan muna ng staff ang dahilan.',
+  'Why is it urgent?': 'Bakit kailangan agad?',
+  'Tell us why you need it urgently.': 'Sabihin kung bakit kailangan mo ito agad.',
+  'Urgent': 'Kailangan agad',
   'Staff check at the hall.': 'Titingnan ito ng staff sa hall.',
   'Which one are you?': 'Alin ka rito?',
   'Photo of a valid ID': 'Litrato ng valid ID',
