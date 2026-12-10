@@ -9,6 +9,8 @@ interface ChatMessage {
   text: string;
   time: string;
   source?: 'gemini-ai' | 'knowledge-base';
+  /** Titles of the knowledge entries the answer came from. */
+  sources?: string[];
 }
 
 const WELCOME = "Hi! I'm **Kap**. Ask me about papers, fees or office hours. English or Tagalog is fine.";
@@ -29,10 +31,10 @@ const SUGGESTED = ['What do I bring for a clearance?', 'Is the indigency certifi
 
 const now = () => new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 
-/** Renders **bold** and line breaks from the assistant's plain-text replies. No HTML is injected. */
+/** Renders **bold**, "* " bullets and line breaks from the assistant's plain-text replies. No HTML is injected. */
 const RichText: React.FC<{ text: string }> = ({ text }) => (
   <>
-    {text.split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
+    {text.replace(/^[*-] /gm, '• ').split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
       part.startsWith('**') && part.endsWith('**') ? (
         <b key={i} className="font-semibold">
           {part.slice(2, -2)}
@@ -53,6 +55,7 @@ const KapIcon: React.FC<{ pulse?: boolean }> = ({ pulse }) => (
 /**
  * Ask Kap: a simple chat for guests and residents.
  * Answers come from /api/ai-assistant, with a fixed offline reply if it can't be reached.
+ * Each answer lists the knowledge entries it came from, so residents can see what it's based on.
  */
 export const KaBarangayAI: React.FC = () => {
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -88,7 +91,8 @@ export const KaBarangayAI: React.FC = () => {
       if (res.status === 429) throw Object.assign(new Error('Too many questions'), { slowDown: true });
       if (!res.ok) throw new Error(`AI assistant returned ${res.status}`);
       const data = await res.json();
-      reply = { id: `bot-${Date.now()}`, sender: 'assistant', text: data.reply, time: now(), source: data.source };
+      const sources = Array.isArray(data.sources) ? data.sources.filter((x: unknown): x is string => typeof x === 'string') : [];
+      reply = { id: `bot-${Date.now()}`, sender: 'assistant', text: data.reply, time: now(), source: data.source, sources };
     } catch (err) {
       console.warn('AI assistant unreachable, using the offline answer.', err);
       const text = (err as { slowDown?: boolean })?.slowDown ? SLOW_DOWN_REPLY : OFFLINE_REPLY;
@@ -127,6 +131,11 @@ export const KaBarangayAI: React.FC = () => {
                   >
                     <RichText text={displayText(m)} />
                   </div>
+                  {!mine && m.sources && m.sources.length > 0 && (
+                    <p className="text-caption text-muted mt-1 px-1">
+                      <span className="font-semibold">{t('From:')}</span> {m.sources.join(' · ')}
+                    </p>
+                  )}
                   <p className="text-caption text-muted mt-1 px-1">
                     {m.time}
                     {!mine && m.source === 'gemini-ai' && ` · ${t('Check with the hall to be sure.')}`}
@@ -191,6 +200,8 @@ export const KaBarangayAI: React.FC = () => {
             <Send className="w-5 h-5" aria-hidden="true" />
           </button>
         </form>
+        {/* Questions go to an outside AI service; numbers and emails are removed, but names can't be. */}
+        <p className="px-4 sm:px-5 pb-3 -mt-1 text-caption text-muted">{t("Please don't type your name, mobile number or other personal details.")}</p>
       </Section>
     </Page>
   );

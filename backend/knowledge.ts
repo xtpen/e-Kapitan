@@ -2,9 +2,13 @@
  * What Kap (the chatbot) knows:
  *  - the services and the Chatbot Knowledge answers staff keep in the admin screens (Supabase),
  *  - the court's time slots and closed dates (Supabase),
- *  - short guides to the app's own features (APP_GUIDES below, worded like the app's screens).
+ *  - short guides to the app's own features (APP_GUIDES below, worded like the app's screens),
+ *  - the hall hours and a list of papers other offices issue.
  * Nothing about fees or requirements is written here, so the chatbot always says what the app says.
+ * For each question, retrieval.ts picks the few entries that match (TF-IDF), and only those go to the AI model.
  */
+
+import { buildIndex, retrieve, type Doc, type Hit, type Index } from './retrieval.js';
 
 export const BARANGAY = 'Sto. Angel';
 export const CITY = 'San Pablo City';
@@ -231,91 +235,82 @@ export async function loadKnowledge(): Promise<Knowledge> {
   }
 }
 
-/* ---------- Text for the AI model ---------- */
+/* ---------- The entries Kap searches ---------- */
 
 const peso = (n: number) => `₱${n.toFixed(2)}`;
 
 export const feeText = (s: Service) =>
   s.fee === 0 ? 'Free' : `${peso(s.fee)}${s.isFreeForEligible && s.eligibleCriteria ? ` (${/^free\b/i.test(s.eligibleCriteria) ? s.eligibleCriteria : `free for ${s.eligibleCriteria}`})` : ''}`;
 
-export function knowledgeForPrompt(k: Knowledge): string {
-  const services = k.services.length
-    ? k.services
-        .map(
-          s =>
-            `- ${s.title} (${s.category}): ${s.description}\n  Fee: ${feeText(s)}. Processing time: ${s.processingTime}.` +
-            (s.requirements.length ? `\n  Requirements: ${s.requirements.join('; ')}.` : ''),
-        )
-        .join('\n')
-    : '- (No services are listed right now.)';
-  const answers = k.answers.length
-    ? k.answers.map(a => `- [${a.category}] Q: ${a.question}\n  A: ${a.answer}`).join('\n')
-    : '- (No answers are listed right now.)';
-  const guides = APP_GUIDES.map(g => `### ${g.topic}\n${g.text(k, 'en')}`).join('\n\n');
-
-  return `BARANGAY: Barangay ${BARANGAY}, ${CITY}, ${PROVINCE}.
-- Barangay hall hours: ${HOURS.en}.
-- Document pick-up at the barangay hall: ${PICKUP.en}.
-- Today's date: ${longDate(todayPH())}.
-
-DOCUMENTS RESIDENTS CAN REQUEST IN THE e-Kapitan APP (Services → Documents, needs an account):
-${services}
-
-HOW TO USE THE e-Kapitan APP:
-${guides}
-
-ANSWERS WRITTEN BY BARANGAY STAFF (these win if they disagree with anything above):
-${answers}
-
-RULES FOR THE ASSISTANT:
-- You are "Kap", the friendly virtual assistant of Barangay ${BARANGAY}. Reply in the language the resident used: English, Tagalog or Taglish.
-- You only give information. You do not approve requests, decide eligibility or make bookings. You can't see which court times are already taken: tell residents to check the calendar in Book the court.
-- Use ONLY the information above. Never invent fees, requirements, phone numbers, names or schedules.
-- For services handled by other offices (passport, NBI clearance, PhilHealth, etc.), say which agency handles it. Don't send them to the barangay hall for those.
-- Otherwise, if the answer is not above, say politely that you don't have that information yet, and tell the resident they can ask at the barangay hall (give the hours).
-- Don't start every reply with a greeting; the conversation is already going.
-- Keep replies short. Use numbered steps or bullet points for steps and requirements. Use **bold** for key words; no other formatting.`;
+/**
+ * One thing Kap knows: a staff answer, a document, an app guide, the hall hours, or the list of
+ * services other offices handle. `prompt` is what the AI model sees; `reply` is what Kap says
+ * when it answers without the AI model.
+ */
+export interface Entry extends Doc {
+  kind: 'answer' | 'service' | 'guide' | 'hours' | 'elsewhere';
+  prompt: string;
+  reply: (lang: Lang) => string;
 }
 
-/* ---------- Answers without the AI model ---------- */
-
-const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-const STOP = new Set(['the', 'a', 'an', 'of', 'for', 'to', 'and', 'or', 'is', 'do', 'i', 'my', 'how', 'what', 'can', 'ang', 'ng', 'sa', 'na', 'po', 'ba', 'mga', 'ko', 'paano', 'about']);
-
-/** Common Tagalog words; one is enough to reply in Tagalog. */
-const TAGALOG = new Set(['paano', 'saan', 'magkano', 'ano', 'ang', 'ng', 'sa', 'po', 'ba', 'kailan', 'pwede', 'puwede', 'ko', 'ako', 'yung', 'naman', 'kasi', 'lang', 'mag', 'may', 'wala', 'gusto', 'kailangan', 'dalhin', 'dadalhin', 'tsaka', 'saka', 'nasaan', 'asan', 'pano', 'kumusta', 'kamusta', 'salamat', 'opo', 'hindi']);
-export const replyLanguage = (question: string): Lang => (words(question).some(w => TAGALOG.has(w)) ? 'fil' : 'en');
-
-/** A keyword matches a question word exactly, or inside it when it is 4+ letters ("magreklamo"). */
-const kwMatch = (kw: string, q: Set<string>) => {
-  const k = kw.toLowerCase();
-  for (const w of q) if (w === k || (k.length >= 4 && w.includes(k))) return true;
-  return false;
+const HOURS_ENTRY: Entry = {
+  id: 'hours',
+  kind: 'hours',
+  title: 'Barangay hall hours and document pick-up',
+  keywords: ['hours', 'open', 'closed', 'schedule', 'pickup', 'claim'],
+  body: `The barangay hall is open ${HOURS.en}. Documents are picked up at the barangay hall, ${PICKUP.en}.`,
+  prompt: `Barangay hall hours: ${HOURS.en}. Document pick-up at the barangay hall: ${PICKUP.en}.`,
+  reply: lang =>
+    lang === 'fil'
+      ? `• Bukas ang barangay hall ${HOURS.fil}.\n• Pagkuha ng dokumento: ${PICKUP.fil}.`
+      : `• The barangay hall is open ${HOURS.en}.\n• Document pick-up: ${PICKUP.en}.`,
 };
 
 /**
- * Picks the best staff answer, service or app guide for the question by counting shared words
- * (keywords and document names count extra). Staff answers win ties, then app guides, then services.
- * Returns null when nothing is a reasonable match.
+ * Papers residents often ask the barangay for but get from other offices, so Kap points them to the
+ * right office instead of the hall. Each is its own entry so a one-word question ("passport") finds it.
  */
-export function localAnswer(question: string, k: Knowledge): string | null {
-  const q = new Set(words(question).filter(w => !STOP.has(w)));
-  if (q.size === 0) return null;
-  const lang = replyLanguage(question);
-  const hits = (text: string) => words(text).filter(w => !STOP.has(w) && q.has(w)).length;
-  const keywordHits = (kws: string[]) => kws.filter(kw => words(kw).some(w => kwMatch(w, q))).length;
+const ELSEWHERE: { paper: string; office: string; keywords: string[] }[] = [
+  { paper: 'Passport', office: 'Department of Foreign Affairs (DFA)', keywords: ['passport', 'dfa'] },
+  { paper: 'NBI clearance', office: 'National Bureau of Investigation (NBI)', keywords: ['nbi'] },
+  { paper: 'Police clearance', office: 'Philippine National Police (PNP)', keywords: ['police', 'pnp', 'pulis'] },
+  { paper: "Driver's license", office: 'Land Transportation Office (LTO)', keywords: ['driver', 'drivers', 'license', 'lisensya', 'lto'] },
+  { paper: 'Birth, marriage or death certificate', office: 'Philippine Statistics Authority (PSA), or the City Civil Registrar', keywords: ['psa', 'nso', 'birth', 'marriage', 'death', 'kasal', 'civil', 'registrar'] },
+  { paper: 'PhilHealth', office: 'PhilHealth', keywords: ['philhealth'] },
+  { paper: 'SSS', office: 'Social Security System (SSS)', keywords: ['sss'] },
+  { paper: 'Pag-IBIG', office: 'Pag-IBIG Fund', keywords: ['pagibig', 'ibig'] },
+  { paper: "Voter's registration", office: 'Commission on Elections (COMELEC)', keywords: ['voter', 'voters', 'botante', 'comelec', 'register'] },
+  { paper: "Mayor's permit", office: `City Hall of ${CITY} (Business Permits and Licensing Office)`, keywords: ['mayor', 'bplo', 'city'] },
+];
+const elsewhereEntries = (): Entry[] =>
+  ELSEWHERE.map(({ paper, office, keywords }, i) => ({
+    id: `elsewhere:${i}`,
+    kind: 'elsewhere',
+    title: paper === office ? paper : `${paper} (${office})`,
+    keywords,
+    body: `${paper} is not issued by the barangay. It is handled by ${office}.`,
+    prompt: `${paper}: not issued by the barangay. Residents get it from the ${office}.`,
+    reply: lang =>
+      lang === 'fil'
+        ? `Hindi po ibinibigay ng barangay ang **${paper}**. Sa **${office}** po ito kinukuha.`
+        : `The barangay doesn't issue **${paper}**. You can get it from the **${office}**.`,
+  }));
 
-  let best: { score: number; reply: string } | null = null;
-  const consider = (score: number, reply: () => string) => {
-    if (score > 0 && (!best || score > best.score)) best = { score, reply: reply() };
-  };
-
-  for (const a of k.answers) consider(keywordHits(a.keywords) * 2 + hits(a.question), () => a.answer);
-  // A feature word ("fake", "court") says more about the question than a document name does,
-  // and guides come before services so they win a tie.
-  for (const g of APP_GUIDES) consider(keywordHits(g.keywords) * 3, () => g.text(k, lang));
-  for (const s of k.services)
-    consider(hits(s.title) * 2 + hits(s.category), () =>
+function serviceEntry(s: Service): Entry {
+  const lines = [
+    `${s.description}`,
+    `Fee: ${feeText(s)}.`,
+    `Processing time: ${s.processingTime}.`,
+    s.requirements.length ? `Requirements: ${s.requirements.join('; ')}.` : '',
+  ].filter(Boolean);
+  return {
+    id: `service:${s.id}`,
+    kind: 'service',
+    title: s.title,
+    keywords: [s.category],
+    body: lines.join(' '),
+    prompt: `${s.title} (${s.category}), requested in the app under Services → Documents (needs an account).\n  ${lines.join('\n  ')}`,
+    reply: lang =>
       [
         `**${s.title}**`,
         s.description,
@@ -326,28 +321,110 @@ export function localAnswer(question: string, k: Knowledge): string | null {
         '',
         lang === 'fil' ? 'Pwede itong i-request sa **Services → Documents** sa app.' : 'You can request it under **Services → Documents** in the app.',
       ].join('\n'),
-    );
-
-  const found = (best as { reply: string } | null)?.reply;
-  if (found) return found;
-
-  // Hall hours are known even when staff haven't written an answer about them.
-  if (['hours', 'open', 'oras', 'bukas', 'schedule', 'pickup', 'claim', 'kuha', 'kukunin', 'sarado', 'closed'].some(w => kwMatch(w, q)))
-    return lang === 'fil'
-      ? `• Bukas ang barangay hall ${HOURS.fil}.\n• Pagkuha ng dokumento: ${PICKUP.fil}.`
-      : `• The barangay hall is open ${HOURS.en}.\n• Document pick-up: ${PICKUP.en}.`;
-  return null;
+  };
 }
+
+/** Everything Kap can answer from. Built once per copy of the knowledge. */
+export function entries(k: Knowledge): Entry[] {
+  return [
+    ...k.answers.map(
+      (a, i): Entry => ({
+        id: `answer:${i}`,
+        kind: 'answer',
+        title: a.question,
+        keywords: [a.category, ...a.keywords],
+        body: a.answer,
+        prompt: `[Written by barangay staff] Q: ${a.question}\n  A: ${a.answer}`,
+        reply: () => a.answer,
+      }),
+    ),
+    ...k.services.map(serviceEntry),
+    ...APP_GUIDES.map(
+      (g, i): Entry => ({
+        id: `guide:${i}`,
+        kind: 'guide',
+        title: g.topic,
+        keywords: g.keywords,
+        body: g.text(k, 'en'),
+        prompt: `How to use the e-Kapitan app: ${g.topic}\n${g.text(k, 'en')}`,
+        reply: lang => g.text(k, lang),
+      }),
+    ),
+    HOURS_ENTRY,
+    ...elsewhereEntries(),
+  ];
+}
+
+const indexes = new WeakMap<Knowledge, Index<Entry>>();
+const indexFor = (k: Knowledge) => {
+  let index = indexes.get(k);
+  if (!index) indexes.set(k, (index = buildIndex(entries(k))));
+  return index;
+};
+
+/**
+ * The entries that answer the question, best first (empty when nothing is close enough).
+ * A short follow-up like "how much is it?" matches every document equally, so when the best
+ * matches are tied the previous question is added to make it clear what "it" is.
+ */
+export function findEntries(question: string, k: Knowledge, previousQuestion?: string): Hit<Entry>[] {
+  const index = indexFor(k);
+  const hits = retrieve(index, question);
+  const unclear = !hits.length || (hits.length > 1 && hits[1].score >= hits[0].score * 0.98);
+  if (unclear && previousQuestion) {
+    const withContext = retrieve(index, `${previousQuestion} ${question}`);
+    if (withContext.length) return withContext;
+  }
+  return hits;
+}
+
+/* ---------- Text for the AI model ---------- */
+
+/** The rules plus only the entries that were found, never the whole knowledge base. */
+export function promptFor(hits: Hit<Entry>[]): string {
+  return `BARANGAY: Barangay ${BARANGAY}, ${CITY}, ${PROVINCE}.
+- Barangay hall hours: ${HOURS.en}.
+- Today's date: ${longDate(todayPH())}.
+
+INFORMATION FOUND FOR THIS QUESTION (staff answers win if they disagree with anything else):
+${hits.map((h, i) => `${i + 1}. ${h.doc.prompt}`).join('\n\n')}
+
+RULES FOR THE ASSISTANT:
+- You are "Kap", the friendly virtual assistant of Barangay ${BARANGAY}. Reply in the language asked for after the question.
+- Answer ONLY from the information above. Never invent fees, requirements, phone numbers, names or schedules, and give no legal advice.
+- If the information says another office issues a paper, tell the resident which office, and don't send them to the barangay hall for it.
+- If the information above doesn't answer the question, say politely that you don't have that information yet, and that they can ask at the barangay hall (give the hours).
+- You only give information. You do not approve requests, decide eligibility or make bookings. You can't see which court times are already taken: tell residents to check the calendar in Book the court.
+- Don't start every reply with a greeting; the conversation is already going.
+- Keep replies short. Use numbered steps or bullet points for steps and requirements. Use **bold** for key words; no other formatting.`;
+}
+
+/* ---------- Answers without the AI model ---------- */
+
+const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/** Common Tagalog words; one is enough to reply in Tagalog. */
+const TAGALOG = new Set(['paano', 'saan', 'magkano', 'ano', 'ang', 'ng', 'sa', 'po', 'ba', 'kailan', 'pwede', 'puwede', 'ko', 'ako', 'yung', 'naman', 'kasi', 'lang', 'mag', 'may', 'wala', 'gusto', 'kailangan', 'dalhin', 'dadalhin', 'tsaka', 'saka', 'nasaan', 'asan', 'pano', 'kumusta', 'kamusta', 'salamat', 'opo', 'hindi']);
+export const replyLanguage = (question: string): Lang => (words(question).some(w => TAGALOG.has(w)) ? 'fil' : 'en');
+
+/** The best entry, written out in the resident's language. */
+export const localReply = (hits: Hit<Entry>[], question: string): string => hits[0].doc.reply(replyLanguage(question));
 
 const GREETINGS = new Set(['hi', 'hello', 'hey', 'kumusta', 'kamusta', 'musta', 'magandang', 'good', 'morning', 'afternoon', 'evening', 'umaga', 'hapon', 'gabi', 'po', 'thanks', 'thank', 'you', 'salamat', 'ok', 'okay', 'sige']);
 
+/** "Hi", "salamat po", "okay": nothing to look up. */
+export const isGreeting = (question: string) => {
+  const w = words(question);
+  return w.length > 0 && w.every(x => GREETINGS.has(x));
+};
+
 /**
- * When nothing matched. The introduction is only for the first message; after that Kap
- * just says it doesn't know, in the resident's language.
+ * Greetings, and questions nothing matched. The introduction is only for the first message;
+ * after that Kap just says it doesn't know, in the resident's language.
  */
-export function welcomeReply(question: string, k: Knowledge, firstMessage: boolean): string {
+export function welcomeReply(question: string, firstMessage: boolean): string {
   const lang = replyLanguage(question);
-  const greeting = words(question).every(w => GREETINGS.has(w));
+  const greeting = isGreeting(question);
   const topics =
     lang === 'fil'
       ? ['• Mga dokumento, bayad at requirements', '• Pag-book ng court', '• Pag-report ng problema', '• Pag-track ng request', '• Oras ng barangay hall']
