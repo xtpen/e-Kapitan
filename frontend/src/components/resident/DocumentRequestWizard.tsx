@@ -52,7 +52,7 @@ const readyIn = (t: string, tr: T) => {
 };
 const freeNote = (t: string) => t.replace(/\s+under Republic Act\s*\d+/i, '').replace(/\s*\(RA\s*\d+\)/i, '');
 
-type Errors = Partial<Record<'name' | 'purpose' | 'otherPurpose' | 'claimDate' | 'mobile' | 'validId' | 'consent', string>>;
+type Errors = Partial<Record<'name' | 'purpose' | 'otherPurpose' | 'claimDate' | 'urgentReason' | 'mobile' | 'validId' | 'consent', string>>;
 
 /** Label / value row in the summary. */
 const Row: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
@@ -105,9 +105,12 @@ export const DocumentRequestWizard: React.FC<DocumentRequestWizardProps> = ({ in
   const [wantsWaiver, setWantsWaiver] = useState(false);
   const [waiverReason, setWaiverReason] = useState(WAIVERS[0].value);
   const [consent, setConsent] = useState(false);
+  // Urgent: staff read the reason and confirm it before it moves the request up (lib/priority.ts).
+  const [urgent, setUrgent] = useState(false);
+  const [urgentReason, setUrgentReason] = useState('');
   const [errors, setErrors] = useState<Errors>({});
   // Mistakes show as they type (after a pause) and clear as soon as they're fixed.
-  useInstantErrors({ name, mobile, otherPurpose, claimDate, validId, consent }, () => validateStep(step), setErrors);
+  useInstantErrors({ name, mobile, otherPurpose, claimDate, urgentReason, validId, consent }, () => validateStep(step), setErrors);
   const formRef = useRef<HTMLDivElement>(null);
 
   // Arrived here without choosing a document: go back to the list.
@@ -157,6 +160,7 @@ export const DocumentRequestWizard: React.FC<DocumentRequestWizardProps> = ({ in
         const day = new Date(`${claimDate}T00:00:00`).getDay();
         if (day === 0 || day === 6) e.claimDate = t('Choose a weekday (Monday to Friday).');
       }
+      if (urgent && urgentReason.trim().length < 5) e.urgentReason = t('Tell us why you need it urgently.');
     }
     if (s === 2) {
       if (!validId) e.validId = t('Upload a photo or scan of a valid ID.');
@@ -206,6 +210,7 @@ export const DocumentRequestWizard: React.FC<DocumentRequestWizardProps> = ({ in
       exemptionReason: canWaive && wantsWaiver ? waiverReason : undefined,
       processingMethod: 'pickup',
       appointmentDate: claimDate,
+      urgentReason: urgent ? urgentReason.trim() : undefined,
       requirementsSubmitted: service.requirements.map(r => {
         const isId = /\bid\b/i.test(r);
         return { name: r, submitted: isId, verified: false };
@@ -323,6 +328,20 @@ export const DocumentRequestWizard: React.FC<DocumentRequestWizardProps> = ({ in
                   {p => <Input {...p} type="date" min={todayISO()} value={claimDate} onChange={e => setClaimDate(e.target.value)} />}
                 </Field>
 
+                <div className="mt-3">
+                  <Switch
+                    label={t('I need it urgently')}
+                    description={t('For example a hospital stay, a burial or a deadline today. Staff check the reason first.')}
+                    checked={urgent}
+                    onChange={setUrgent}
+                  />
+                  {urgent && (
+                    <Field label={t('Why is it urgent?')} error={errors.urgentReason} className="[&>label]:mt-1">
+                      {p => <Input {...p} maxLength={300} value={urgentReason} onChange={e => setUrgentReason(e.target.value)} />}
+                    </Field>
+                  )}
+                </div>
+
                 {canWaive && (
                   <div className="mt-3">
                     <Switch
@@ -372,6 +391,7 @@ export const DocumentRequestWizard: React.FC<DocumentRequestWizardProps> = ({ in
                   <Row label={t('Purok')}>{purok}</Row>
                   <Row label={t('For')}>{purpose === 'Other' ? finalPurpose : t(finalPurpose)}</Row>
                   <Row label={t('Pick up on')}>{formatPickUpDate(claimDate)}</Row>
+                  {urgent && <Row label={t('Urgent')}>{urgentReason.trim()}</Row>}
                   {validId && (
                     <div className="py-3 border-b border-line-soft">
                       <dt className="text-meta text-muted">{t('ID')}</dt>

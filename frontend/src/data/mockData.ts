@@ -448,6 +448,8 @@ export const INITIAL_DOCUMENT_REQUESTS: DocumentRequest[] = [
     assignedStaffName: 'Elena Ramos (Records)',
     staffNotes: 'Checking zoning clearance and sanitary permit attachment.',
     verificationCode: 'VER-B4A-55691-34',
+    emergency: 'requested',
+    urgentReason: 'The permit expires tomorrow. The bakery has to close if it lapses.',
     requirementsSubmitted: [
       { name: 'DTI Registration Certificate', submitted: true, verified: true },
       { name: 'Previous Year Clearance', submitted: true, verified: false },
@@ -476,6 +478,7 @@ export const INITIAL_DOCUMENT_REQUESTS: DocumentRequest[] = [
     assignedStaffName: 'Elena Ramos (Records)',
     staffNotes: 'Approved by Kagawad on Health. Certificate released and QR validated.',
     verificationCode: 'VER-B4A-99882-77',
+    isPwd: true,
     requirementsSubmitted: [
       { name: 'Medical Abstract from San Pablo General Hospital', submitted: true, verified: true },
       { name: 'PWD ID card', submitted: true, verified: true },
@@ -502,6 +505,7 @@ export const INITIAL_DOCUMENT_REQUESTS: DocumentRequest[] = [
     appointmentDate: '2026-09-10',
     appointmentTime: '09:00 AM',
     verificationCode: 'VER-B4A-11234-88',
+    isSenior: true,
     requirementsSubmitted: [
       { name: 'Senior Citizen ID', submitted: true, verified: false },
       { name: 'Meralco Electric Bill', submitted: true, verified: false }

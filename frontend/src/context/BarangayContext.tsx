@@ -10,6 +10,7 @@ import type { User } from '@supabase/supabase-js';
 import { supabase, usingSupabase, friendlyAuthError, setRememberMe, openedFromResetLink, hasSavedSession } from '../lib/supabase';
 import { savedTextSizeIsLarge } from './preferencesStorage';
 import { devTrouble } from '../lib/devTools';
+import { DEFAULT_WEIGHTS, type Weights } from '../lib/priority';
 import { 
   UserRole, 
   UserProfile, 
@@ -135,6 +136,12 @@ interface BarangayContextType {
   createDocumentRequest: (data: Partial<DocumentRequest>, files?: { validId?: File | null }, onResult?: (saved: DocumentRequest | null) => void) => DocumentRequest;
   updateDocumentRequestStatus: (id: string, status: RequestStatus, staffNotes?: string, rejectionReason?: string) => void;
   assignDocumentRequest: (id: string, staffName: string) => void;
+  /** Staff: confirm or decline an emergency, or mark a pregnant resident (lib/priority.ts). */
+  setRequestPriority: (id: string, changes: { emergency?: DocumentRequest['emergency']; isPregnant?: boolean }) => void;
+  /** How much each priority reason counts (Table 3.8). */
+  priorityWeights: Weights;
+  /** Staff with "management" access: change the weights. */
+  savePriorityWeights: (weights: Weights) => void;
   /** Resident fixes a request that staff returned, and sends it again for checking. */
   resubmitDocumentRequest: (id: string, changes: { purpose?: string; contactNumber?: string; appointmentDate?: string; newIdFileName?: string; note?: string }, newIdFile?: File | null) => void;
   /** Active staff who have access to one area (e.g. only staff who handle documents). */
@@ -319,6 +326,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [documentRequests, setDocumentRequests] = useState<DocumentRequest[]>(() => (usingSupabase ? [] : sample(INITIAL_DOCUMENT_REQUESTS)));
   const [incidents, setIncidents] = useState<IncidentReport[]>(() => (usingSupabase ? [] : sample(INITIAL_INCIDENTS)));
   const [appointments, setAppointments] = useState<Appointment[]>(() => (usingSupabase ? [] : sample(SAMPLE_APPOINTMENTS)));
+  const [priorityWeights, setPriorityWeights] = useState<Weights>(DEFAULT_WEIGHTS);
   const [printRequests, setPrintRequests] = useState<PrintRequest[]>(() => (usingSupabase ? [] : sample(INITIAL_PRINT_REQUESTS)));
   const [courtSlots, setCourtSlots] = useState<CourtSlot[]>(usingSupabase ? [] : COURT_SLOTS);
   const [courtReservations, setCourtReservations] = useState<CourtReservation[]>(() => (usingSupabase ? [] : sample(INITIAL_COURT_RESERVATIONS)));
@@ -727,6 +735,26 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
   }, [isAuthenticated, currentRole]);
 
+  /* ---------- Priority weights (staff; migrations/012). Until it is run, the defaults apply. ---------- */
+  useEffect(() => {
+    if (!supabase || !isAuthenticated || (currentRole !== 'admin' && currentRole !== 'superadmin')) return;
+    let cancelled = false;
+    supabase
+      .from('priority_weights')
+      .select('criterion, weight')
+      .then(({ data, error }) => {
+        if (cancelled || error || !data?.length) return;
+        const w = { ...DEFAULT_WEIGHTS };
+        data.forEach((r: { criterion: string; weight: number }) => {
+          if (r.criterion in w) w[r.criterion as keyof Weights] = r.weight;
+        });
+        setPriorityWeights(w);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, currentRole, currentUser.id]);
+
   /* ---------- Audit log (staff with "reports" access can read it) ---------- */
   useEffect(() => {
     if (!supabase) return;
@@ -1022,6 +1050,10 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       appointmentDate: data.appointmentDate,
       appointmentTime: data.appointmentTime,
       verificationCode: verCode,
+      urgentReason: data.urgentReason?.trim() || undefined,
+      emergency: data.urgentReason?.trim() ? 'requested' : 'none',
+      // Connected: the database copies these from the resident record.
+      ...(usingSupabase ? {} : demoPriorityFlags(data.residentId || currentUser.residentId || 'res-001')),
       requirementsSubmitted: data.requirementsSubmitted || [
         { name: 'Valid Government ID', submitted: true, verified: false },
         { name: 'Proof of Residency or Billing', submitted: true, verified: false }
@@ -1059,6 +1091,63 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       onResult?.(newReq);
     }, () => onResult?.(null));
     return newReq;
+  };
+
+  /** Demo mode: senior (marked, or 60 or older) and PWD from the sample resident record. */
+  const demoPriorityFlags = (residentId: string) => {
+    const r = residents.find((x) => x.id === residentId);
+    if (!r) return {};
+    const sixty = new Date();
+    sixty.setFullYear(sixty.getFullYear() - 60);
+    return { isSenior: r.isSenior || new Date(r.birthDate) <= sixty, isPwd: r.isPWD };
+  };
+
+  const setRequestPriority = (id: string, changes: { emergency?: DocumentRequest['emergency']; isPregnant?: boolean }) => {
+    const before = documentRequests.find((r) => r.id === id);
+    if (!before) return;
+    setDocumentRequests((prev) => prev.map((r) => (r.id === id ? { ...r, ...changes } : r)));
+    const what =
+      changes.emergency === 'confirmed' ? 'Confirmed emergency'
+      : changes.emergency === 'declined' ? 'Declined emergency'
+      : changes.emergency ? 'Removed emergency'
+      : changes.isPregnant ? 'Marked pregnant'
+      : 'Removed pregnant mark';
+    persist(
+      'The priority',
+      () =>
+        supabase!
+          .from('document_requests')
+          .update({
+            ...(changes.emergency !== undefined ? { emergency: changes.emergency } : {}),
+            ...(changes.isPregnant !== undefined ? { is_pregnant: changes.isPregnant } : {}),
+          })
+          .eq('id', id),
+      () => setDocumentRequests((prev) => prev.map((r) => (r.id === id ? before : r))),
+      () => logAudit(`Request priority: ${what}`, 'Documents', `Request ${before.referenceNumber}. Staff: ${currentUser.name}`),
+    );
+  };
+
+  const savePriorityWeights = (weights: Weights) => {
+    const before = priorityWeights;
+    setPriorityWeights(weights);
+    const changed = (Object.keys(weights) as (keyof Weights)[]).filter((k) => weights[k] !== before[k]);
+    if (!changed.length) return;
+    persist(
+      'The priority weights',
+      async () => {
+        for (const k of changed) {
+          const res = await supabase!.from('priority_weights').update({ weight: weights[k], updated_at: new Date().toISOString() }).eq('criterion', k).select('criterion');
+          if (res.error) return res;
+          if (!res.data?.length) return { error: { message: 'permission denied for priority_weights' } };
+        }
+        return { error: null };
+      },
+      () => setPriorityWeights(before),
+      () => {
+        logAudit('Changed priority weights', 'Documents', changed.map((k) => `${k} ${before[k]} → ${weights[k]}`).join(', '));
+        addToast('Priority weights saved', 'The Requests list uses them now.', 'success');
+      },
+    );
   };
 
   const updateDocumentRequestStatus = (id: string, status: RequestStatus, staffNotes?: string, rejectionReason?: string) => {
@@ -1891,6 +1980,9 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         createDocumentRequest,
         updateDocumentRequestStatus,
         assignDocumentRequest,
+        setRequestPriority,
+        priorityWeights,
+        savePriorityWeights,
         resubmitDocumentRequest,
         staffFor: (area: AccessArea) => personnel.filter((p) => p.status === 'active' && p.access.includes(area)).map((p) => p.name),
         personnel,

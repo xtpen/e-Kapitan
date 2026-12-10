@@ -1,9 +1,10 @@
-import React, { useRef, useState } from 'react';
-import { CheckCircle2, Circle, Download, IdCard, Search, SearchX, FileText } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { CheckCircle2, ChevronDown, Circle, Download, IdCard, Search, SearchX, FileText } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import { FileLink } from './FileLink';
 import { usingSupabase } from '../../lib/supabase';
 import type { DocumentRequest, RequestStatus } from '../../types';
+import { CRITERIA, byPriority, isOpen, priorityOf, visitsOn, type Priority, type Weights } from '../../lib/priority';
 import {
   Button,
   Card,
@@ -14,11 +15,12 @@ import {
   PageHeader,
   Select,
   StatusPill,
+  Switch,
   Textarea,
   documentStatus,
   dateTimeValue,
   formatPeso,
-  formatShortDateTime, EmptyState } from '../ui';
+  formatShortDateTime, todayISO, EmptyState } from '../ui';
 
 type StatusFilter = 'all' | RequestStatus;
 
@@ -46,6 +48,85 @@ const scrollBehavior = (): ScrollBehavior =>
 
 const pill = (d: DocumentRequest) => <StatusPill tone={documentStatus[d.status].tone}>{documentStatus[d.status].label}</StatusPill>;
 
+/** Open requests by score, above finished ones (which get no score). */
+const rankOf = (d: DocumentRequest, p: Priority) => (isOpen(d) ? 1000 + p.score : 0);
+
+/** Short reasons for the table, e.g. "Emergency, Senior citizen". */
+const reasonsText = (p: Priority) => p.reasons.map(r => r.label).join(', ');
+
+/** How much each reason counts. Staff with "management" access can change it (saved for everyone). */
+const WeightsCard: React.FC<{ weights: Weights; canEdit: boolean; onSave: (w: Weights) => void }> = ({ weights, canEdit, onSave }) => {
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const value = (id: keyof Weights) => draft[id] ?? String(weights[id]);
+  const bad = CRITERIA.some(c => !/^\d{1,3}$/.test(value(c.id)) || Number(value(c.id)) > 100);
+  const save = () => {
+    if (bad) return;
+    onSave(Object.fromEntries(CRITERIA.map(c => [c.id, Number(value(c.id))])) as Weights);
+    setDraft({});
+  };
+  return (
+    <Card className="mt-4">
+      <button
+        type="button"
+        className="w-full flex items-center justify-between gap-3 text-left min-h-11"
+        aria-expanded={open}
+        onClick={() => setOpen(o => !o)}
+      >
+        <span>
+          <span className="block font-semibold text-ink">How the order is decided</span>
+          <span className="block text-meta text-muted">Requests with more points come first. Equal points: the earliest first.</span>
+        </span>
+        <ChevronDown className={`w-5 h-5 shrink-0 transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+      </button>
+      {open && (
+        <div className="mt-3">
+          <ul className="divide-y divide-line-soft">
+            {CRITERIA.map(c => (
+              <li key={c.id} className="flex items-center justify-between gap-3 py-2 text-meta">
+                <span>
+                  {c.label}
+                  <span className="block text-caption text-muted">{CRITERIA_SOURCE[c.id]}</span>
+                </span>
+                {canEdit ? (
+                  <Input
+                    aria-label={`Points for ${c.label}`}
+                    inputMode="numeric"
+                    className="w-20 text-right"
+                    value={value(c.id)}
+                    onChange={e => setDraft(d => ({ ...d, [c.id]: e.target.value.trim() }))}
+                  />
+                ) : (
+                  <b className="font-semibold">+{weights[c.id]}</b>
+                )}
+              </li>
+            ))}
+          </ul>
+          {canEdit && (
+            <div className="mt-3 flex items-center justify-end gap-3">
+              {bad && <span className="text-meta text-danger-fg">Use whole numbers from 0 to 100.</span>}
+              <Button size="sm" variant="secondary" disabled={!Object.keys(draft).length} onClick={() => setDraft({})}>
+                Undo
+              </Button>
+              <Button size="sm" disabled={bad || !Object.keys(draft).length} onClick={save}>
+                Save points
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+};
+
+const CRITERIA_SOURCE: Record<keyof Weights, string> = {
+  emergency: 'The resident gave a reason and staff confirmed it',
+  senior: 'Resident record: marked senior, or 60 or older (RA 9994)',
+  pwd: 'Resident record (RA 10754)',
+  pregnant: 'Marked by staff',
+  appointment: 'Booked a hall visit for today',
+};
+
 /** Key-value rows. Label above value when the panel is narrow (DESIGN.md 5.14). */
 const Details: React.FC<{ rows: [string, React.ReactNode][] }> = ({ rows }) => (
   <dl className="@container mt-3">
@@ -67,6 +148,11 @@ export const AdminDocumentRequests: React.FC = () => {
     updateDocumentRequestStatus,
     assignDocumentRequest,
     setSelectedDocumentForPrint,
+    appointments,
+    priorityWeights,
+    setRequestPriority,
+    savePriorityWeights,
+    myAccess,
   } = useBarangay();
 
   const [query, setQuery] = useState('');
@@ -78,6 +164,14 @@ export const AdminDocumentRequests: React.FC = () => {
   const [noteError, setNoteError] = useState<string | undefined>();
   const detailRef = useRef<HTMLDivElement>(null);
 
+  // Priority of each request, with its reasons (lib/priority.ts).
+  const priority = useMemo(() => {
+    const visits = visitsOn(appointments, todayISO());
+    return new Map(documentRequests.map(d => [d.id, priorityOf(d, priorityWeights, visits.has(d.residentId))]));
+  }, [documentRequests, appointments, priorityWeights]);
+  const prio = (d: DocumentRequest) => priority.get(d.id) ?? { score: 0, reasons: [], text: '' };
+  const rank = (d: DocumentRequest) => rankOf(d, prio(d));
+
   const q = query.trim().toLowerCase();
   const shown = documentRequests.filter(
     d =>
@@ -85,11 +179,12 @@ export const AdminDocumentRequests: React.FC = () => {
       (docType === 'all' || d.documentType === docType) &&
       (!q || d.referenceNumber.toLowerCase().includes(q) || d.residentName.toLowerCase().includes(q)),
   )
-    // Same starting order as the table (oldest first), so the panel opens the top row.
-    .sort((a, b) => dateTimeValue(a.submittedAt) - dateTimeValue(b.submittedAt));
+    // Same starting order as the table (priority, then oldest first), so the panel opens the top row.
+    .sort(byPriority(rank, dateTimeValue));
   const selected = shown.find(d => d.id === selectedId) ?? shown[0];
 
   const newCount = documentRequests.filter(d => d.status === 'submitted').length;
+  const urgentCount = documentRequests.filter(d => isOpen(d) && d.emergency === 'requested').length;
   const readyCount = documentRequests.filter(d => d.status === 'ready_for_release').length;
 
   const select = (d: DocumentRequest) => {
@@ -110,9 +205,11 @@ export const AdminDocumentRequests: React.FC = () => {
   const exportList = () => {
     const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
     const rows = [
-      ['Reference', 'Resident', 'Document', 'Purpose', 'Status', 'Received', 'Handled by'],
+      ['Reference', 'Priority', 'Why', 'Resident', 'Document', 'Purpose', 'Status', 'Received', 'Handled by'],
       ...shown.map(d => [
         d.referenceNumber,
+        prio(d).score,
+        reasonsText(prio(d)),
         d.residentName,
         d.documentTitle,
         d.purpose,
@@ -140,6 +237,50 @@ export const AdminDocumentRequests: React.FC = () => {
     setPending(null);
     setNote('');
     setNoteError(undefined);
+  };
+
+  /** Why the request is where it is on the list, and the two things staff decide. */
+  const renderPriority = (d: DocumentRequest) => {
+    const p = prio(d);
+    return (
+      <section aria-label="Priority" className="mt-3">
+        <h3 className="font-semibold text-meta mb-1">Priority</h3>
+        <p className="text-meta">{p.text || 'No priority reasons. Handled in the order received.'}</p>
+
+        {d.emergency === 'requested' && (
+          <div className="mt-2 rounded-control bg-warning-bg text-warning-fg px-3 py-2 text-meta">
+            <b className="font-semibold">Resident says it’s urgent: </b>
+            {d.urgentReason}
+            <div className="grid grid-cols-2 gap-2 mt-2">
+              <Button size="sm" variant="secondary" onClick={() => setRequestPriority(d.id, { emergency: 'declined' })}>
+                Not an emergency
+              </Button>
+              <Button size="sm" onClick={() => setRequestPriority(d.id, { emergency: 'confirmed' })}>
+                Confirm emergency
+              </Button>
+            </div>
+          </div>
+        )}
+        {d.emergency !== 'requested' && (
+          <Switch
+            label="Emergency"
+            description={
+              d.urgentReason
+                ? `Resident’s reason: ${d.urgentReason}`
+                : 'Confirm only after checking, e.g. a hospital stay or burial.'
+            }
+            checked={d.emergency === 'confirmed'}
+            onChange={on => setRequestPriority(d.id, { emergency: on ? 'confirmed' : d.urgentReason ? 'declined' : 'none' })}
+          />
+        )}
+        <Switch
+          label="Pregnant"
+          description="Mark when you have seen it, e.g. at the counter."
+          checked={!!d.isPregnant}
+          onChange={on => setRequestPriority(d.id, { isPregnant: on })}
+        />
+      </section>
+    );
   };
 
   const renderDetail = (d: DocumentRequest) => {
@@ -170,6 +311,8 @@ export const AdminDocumentRequests: React.FC = () => {
             ['Received', formatShortDateTime(d.submittedAt)],
           ]}
         />
+
+        {isOpen(d) && renderPriority(d)}
 
         {d.staffNotes && d.status !== 'rejected' && (
           <p className="mt-3 text-meta rounded-control bg-warning-bg text-warning-fg px-3 py-2">
@@ -304,6 +447,7 @@ export const AdminDocumentRequests: React.FC = () => {
   };
 
   const summary = [
+    urgentCount > 0 && `${urgentCount} urgent to check`,
     newCount > 0 && `${newCount} new`,
     readyCount > 0 && `${readyCount} ready for pickup`,
   ].filter(Boolean).join(', ');
@@ -325,6 +469,7 @@ export const AdminDocumentRequests: React.FC = () => {
       />
 
       <div className="grid lg:grid-cols-[minmax(0,1.7fr)_minmax(320px,1fr)] gap-4 items-start">
+        <div className="min-w-0">
         {/* List card: filters on top (one row on tablet/desktop; search + chips on phones), then the table. */}
         <Card>
           <div className="grid md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)] gap-x-3 gap-y-3 [&_label]:mt-0">
@@ -398,29 +543,65 @@ export const AdminDocumentRequests: React.FC = () => {
               onRowClick={select}
               isSelected={d => d.id === selected?.id}
               rowLabel={d => `Open ${d.referenceNumber}, ${d.residentName}`}
-              defaultSort={{ header: 'Received', direction: 'asc' }}
+              defaultSort={{ header: 'Priority', direction: 'desc' }}
               columns={[
+                {
+                  header: 'Priority',
+                  sortValue: rank,
+                  sortLabels: ['lowest first', 'highest first'],
+                  // Narrow: the reasons wrap under the score.
+                  className: 'w-24',
+                  cell: d => {
+                    const p = prio(d);
+                    if (d.emergency === 'requested' && isOpen(d)) return <StatusPill tone="warning">Urgent?</StatusPill>;
+                    if (!p.score) return <span className="text-muted" aria-label="No priority">–</span>;
+                    return (
+                      <span title={p.text}>
+                        <b className="font-semibold text-ink">{p.score}</b>
+                        <span className="block text-caption text-muted leading-snug">{reasonsText(p)}</span>
+                      </span>
+                    );
+                  },
+                },
                 {
                   header: 'Resident',
                   sortValue: d => d.residentName,
+                  // The document sits under the name, so the table fits beside the details panel.
                   cell: d => (
                     <>
                       <span className="block font-semibold text-ink">{d.residentName}</span>
+                      <span className="block">{shortName(d.documentTitle)}</span>
                       <span className="block text-caption text-muted whitespace-nowrap">{d.referenceNumber}</span>
                     </>
                   ),
                 },
-                { header: 'Document', cell: d => shortName(d.documentTitle), sortValue: d => d.documentTitle },
                 {
                   header: 'Received',
-                  cell: d => formatShortDateTime(d.submittedAt),
+                  // Date over time, so the table fits beside the details panel on a laptop.
+                  cell: d => {
+                    const [day, time] = formatShortDateTime(d.submittedAt).split(/, (?=\d{1,2}:)/);
+                    return (
+                      <>
+                        <span className="block">{day}</span>
+                        {time && <span className="block">{time}</span>}
+                      </>
+                    );
+                  },
                   className: 'whitespace-nowrap text-muted',
                   sortValue: d => dateTimeValue(d.submittedAt),
                   sortLabels: ['oldest first', 'newest first'],
                 },
                 { header: 'Status', cell: pill, sortValue: d => STATUS_ORDER.indexOf(d.status), sortLabels: ['by step', 'by step, reversed'] },
               ]}
-              mobile={{ title: d => d.residentName, status: pill, meta: d => `${shortName(d.documentTitle)} · ${d.referenceNumber}` }}
+              mobile={{
+                title: d => d.residentName,
+                status: pill,
+                meta: d => {
+                  const p = prio(d);
+                  const why = d.emergency === 'requested' && isOpen(d) ? 'Urgent? Check' : p.score ? `Priority ${p.score}: ${reasonsText(p)}` : '';
+                  return [shortName(d.documentTitle), d.referenceNumber, why].filter(Boolean).join(' · ');
+                },
+              }}
               empty={
                 query || status !== 'all' || docType !== 'all' ? (
                   <EmptyState
@@ -440,6 +621,12 @@ export const AdminDocumentRequests: React.FC = () => {
             />
           </div>
         </Card>
+        <WeightsCard
+          weights={priorityWeights}
+          canEdit={myAccess === null || myAccess.includes('management')}
+          onSave={savePriorityWeights}
+        />
+        </div>
 
         {/* Detail panel: sticks beside the list on desktop, scrolls on its own if it is taller than the screen. */}
         <div ref={detailRef} className="scroll-mt-24 lg:sticky lg:top-[96px] lg:max-h-[calc(100vh-112px)] lg:overflow-y-auto lg:rounded-card">
