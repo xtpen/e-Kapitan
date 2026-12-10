@@ -181,6 +181,9 @@ export default {
   'You said:': 'Sabi mo:',
   'Kap said:': 'Sabi ni Kap:',
   'Check with the hall to be sure.': 'Magtanong sa hall para sigurado.',
+  'From:': 'Galing sa:',
+  "Please don't type your name, mobile number or other personal details.":
+    'Huwag pong ilagay ang inyong pangalan, mobile number o iba pang personal na detalye.',
   'Suggested questions': 'Mga puwedeng itanong',
   'Kap is typing…': 'Nagta-type si Kap…',
   'Your question': 'Ang tanong mo',
