@@ -156,7 +156,13 @@ export default {
   'Check a document': 'Suriin ang dokumento',
   'See if a paper from the hall is real.': 'Alamin kung totoo ang papel mula sa hall.',
   'Code on the document': 'Code sa dokumento',
-  'It starts with VER, below the QR code.': 'Nagsisimula ito sa VER, sa ilalim ng QR code.',
+  'Scan the QR code with your phone camera, or type the code printed below it.':
+    'I-scan ang QR code gamit ang camera ng phone, o i-type ang code sa ilalim nito.',
+  Issued: 'Inilabas',
+  'Checked with the QR code.': 'Sinuri gamit ang QR code.',
+  'Not valid': 'Hindi valid',
+  "This code is on record, but the details don't match what the barangay issued, or the document was cancelled. Don't accept it, and ask at the hall.":
+    'Nasa record ang code na ito, pero hindi tugma ang detalye sa inilabas ng barangay, o kinansela na ang dokumento. Huwag itong tanggapin at magtanong sa hall.',
   'Try a sample': 'Subukan ang halimbawa',
   Check: 'Suriin',
   'Type the code from the document.': 'I-type ang code na nasa dokumento.',
@@ -169,7 +175,7 @@ export default {
   'Not ready yet': 'Hindi pa handa',
   'This request is still being worked on. The paper is not valid yet.': 'Inaasikaso pa ang request na ito. Hindi pa valid ang papel.',
   'Not found': 'Hindi nakita',
-  'That is a tracking number. Use the code that starts with VER.': 'Tracking number iyan. Gamitin ang code na nagsisimula sa VER.',
+  'That is a tracking number. Use the code printed below the QR code.': 'Tracking number iyan. Gamitin ang code sa ilalim ng QR code.',
   "We couldn't find {code}. Check the code and try again, or ask at the hall.":
     'Hindi namin nakita ang {code}. Suriin ang code at subukan ulit, o magtanong sa hall.',
 

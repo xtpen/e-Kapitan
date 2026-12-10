@@ -122,7 +122,11 @@ export interface DocumentRequest {
   staffNotes?: string;
   /** What the resident wrote when they fixed and resent a returned request. */
   residentNote?: string;
-  verificationCode: string; // Hash for QR verification
+  verificationCode: string; // Printed under the QR code; typed in to check a document
+  /** Set once, by the database, when the request is first approved (migrations/014). */
+  issuedAt?: string;
+  /** SHA-256 of id | type | resident id | name | issue date, stored at issuance and put in the QR code. */
+  documentHash?: string;
   rejectionReason?: string;
   /** From the resident record when the request was made (lib/priority.ts). */
   isSenior?: boolean;
