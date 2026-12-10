@@ -1,4 +1,5 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import QRCode from 'qrcode';
 import { createPortal } from 'react-dom';
 import { Printer, X } from 'lucide-react';
 import { useBackToClose } from '../../lib/backStack';
@@ -6,12 +7,15 @@ import { useBarangay } from '../../context/BarangayContext';
 import type { DocumentRequest } from '../../types';
 import { Button, StatusPill, documentStatus, formatPeso } from '../ui';
 import { BARANGAY, CITY, PROVINCE } from '../../config/barangay';
+import { manilaDate, verifyLink } from '../../lib/docHash';
 
 /*
  * Certificate viewer + printable certificate. See DESIGN.md section 5.18.
  * Screen: a modal with a toolbar and an A4 "sheet". Print: only the sheet prints (A4).
  * Officials come from the Officials data, so the list stays current.
- * No seal, signature or QR is drawn: the barangay applies the real seal and signature.
+ * No seal or signature is drawn: the barangay applies the real seal and signature.
+ * Once issued, a QR code links to the check page with the document's code and SHA-256 hash
+ * (lib/docHash.ts, migrations/014).
  */
 
 
@@ -64,6 +68,18 @@ export const OfficialDocumentTemplate: React.FC<Props> = ({ document: doc, onClo
   const place = `${doc.purok}, Barangay ${BARANGAY}, ${CITY}, ${PROVINCE}`;
   const purpose = doc.purpose || 'general purposes';
   const free = doc.isFreeDueToExemption || doc.fee === 0;
+
+  // The QR code: a link to the check page with the code and the hash stored at issuance.
+  const link = doc.documentHash ? verifyLink(doc) : null;
+  const [qr, setQr] = useState<string>();
+  useEffect(() => {
+    if (!link) return setQr(undefined);
+    let live = true;
+    QRCode.toDataURL(link, { errorCorrectionLevel: 'M', margin: 0, width: 240 }).then((url) => live && setQr(url), () => live && setQr(undefined));
+    return () => {
+      live = false;
+    };
+  }, [link]);
 
   const current = officials.filter(o => o.status !== 'Inactive (Former)' && o.status !== 'Suspended');
   const captain = current.find(o => /captain|punong/i.test(o.position));
@@ -274,7 +290,7 @@ export const OfficialDocumentTemplate: React.FC<Props> = ({ document: doc, onClo
               <div className="space-y-3.5 text-[0.9375rem] leading-[1.75] text-justify [&_p]:indent-8">{body}</div>
 
               <p className="text-[0.9375rem] leading-[1.75] indent-8 mt-3.5 text-justify">
-                Issued this {issuedPhrase(doc.updatedAt || doc.submittedAt)} at Barangay {BARANGAY}, {CITY}, {PROVINCE}.
+                Issued this {issuedPhrase(doc.issuedAt ? manilaDate(doc.issuedAt) : doc.updatedAt || doc.submittedAt)} at Barangay {BARANGAY}, {CITY}, {PROVINCE}.
               </p>
 
               {/* Signature (signed by hand at the hall) */}
@@ -306,10 +322,20 @@ export const OfficialDocumentTemplate: React.FC<Props> = ({ document: doc, onClo
                   <dd className="font-semibold font-mono break-all">{doc.verificationCode}</dd>
                 </div>
               </dl>
-              <p className="text-caption text-muted mt-3">
-                Not valid without the official barangay seal. To check that this document is genuine, enter the verification
-                code in eKapitan under Verify a Document.
-              </p>
+              <div className="mt-4 flex items-start gap-4">
+                {qr ? (
+                  <img src={qr} alt="QR code to check this document" className="w-[96px] h-[96px] shrink-0 [image-rendering:pixelated]" />
+                ) : (
+                  <div className="w-[96px] h-[96px] shrink-0 border border-dashed border-field-line grid place-items-center text-center text-[0.625rem] leading-tight text-muted p-1.5">
+                    QR code once approved
+                  </div>
+                )}
+                <p className="text-caption text-muted">
+                  Not valid without the official barangay seal and signature. To check that this document is genuine, scan the
+                  QR code with a phone camera, or enter the verification code in eKapitan under Check a document
+                  {typeof window !== 'undefined' ? ` (${window.location.host})` : ''}.
+                </p>
+              </div>
             </div>
           </div>
         </article>

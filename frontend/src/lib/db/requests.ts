@@ -6,6 +6,7 @@
  * areas cover. Reference numbers (REQ-, INC-, PRT-, CRT-, APT-) come from the database.
  */
 import { supabase } from '../supabase';
+import type { CheckResult } from '../docHash';
 import type {
   Appointment,
   CourtReservation,
@@ -48,6 +49,8 @@ export const fromDocument = (r: Row): DocumentRequest => ({
   staffNotes: opt(r.staff_notes),
   residentNote: opt(r.resident_note),
   verificationCode: r.verification_code,
+  issuedAt: opt(r.issued_at),
+  documentHash: opt(r.document_hash),
   rejectionReason: opt(r.rejection_reason),
   requirementsSubmitted: Array.isArray(r.requirements_submitted) ? r.requirements_submitted : [],
   isSenior: !!r.is_senior,
@@ -334,31 +337,39 @@ export async function saveReportNote(reportId: string, note: string): Promise<{ 
   return { error };
 }
 
-/** The code printed on a document: is it real? Only what's printed on it comes back. */
-export async function verifyDocument(code: string): Promise<DocumentRequest | null> {
+export type Verification = { result: CheckResult; doc?: DocumentRequest } | null;
+
+/**
+ * Is the document real? The database recomputes the SHA-256 hash from the stored record and compares
+ * it with the stored hash and, when the QR code was scanned, the hash in the link (migrations/014).
+ * Only what's printed on the document comes back, and only for a valid one. null: no such code.
+ */
+export async function verifyDocument(code: string, qrHash?: string): Promise<Verification> {
   if (!supabase) return null;
-  const { data, error } = await supabase.rpc('verify_document', { code: code.trim().toLowerCase() });
+  const { data, error } = await supabase.rpc('verify_document', { code: code.trim().toLowerCase(), qr_hash: qrHash ?? null });
   if (error) throw new Error(error.message);
   const r = (data as Row[] | null)?.[0];
   if (!r) return null;
-  return {
+  if (r.result !== 'valid') return { result: r.result };
+  const doc: DocumentRequest = {
     id: `verified-${r.reference_number}`,
     referenceNumber: r.reference_number,
     documentType: 'barangay_clearance',
     documentTitle: r.document_title,
     residentId: '',
     residentName: r.resident_name,
-    purok: '',
+    purok: r.purok ?? '',
     contactNumber: '',
-    purpose: '',
-    status: r.status,
-    submittedAt: r.completed_at ?? '',
-    updatedAt: r.completed_at ?? '',
-    completedAt: r.completed_at ?? undefined,
+    purpose: r.purpose ?? '',
+    status: 'approved',
+    submittedAt: r.issued_at,
+    updatedAt: r.issued_at,
+    issuedAt: r.issued_at,
     fee: 0,
     isFreeDueToExemption: false,
     processingMethod: 'pickup',
     verificationCode: code.trim().toLowerCase(),
     requirementsSubmitted: [],
   };
+  return { result: 'valid', doc };
 }

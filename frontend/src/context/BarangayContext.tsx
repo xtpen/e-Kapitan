@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useRef } from 'r
 import { normalizeMobile } from '../lib/phone';
 import { loadPublicData, toService, toOfficial, toAnnouncement, toKnowledge, friendlyDbError } from '../lib/db/publicData';
 import { loadDuplicateFlags, loadResidents, toFlagInsert, toResident } from '../lib/db/residents';
+import { ISSUED, documentHash } from '../lib/docHash';
 import { findDuplicates, flaggedPairs, orderPair, pairKey, scanAll, type Match } from '../lib/duplicates';
 import { loadRequests, saveReportNote, toAppointmentInsert, toCourtInsert, toDocumentInsert, toPrintInsert, toReportRpc } from '../lib/db/requests';
 import { uploadFile, uploadIdPhoto } from '../lib/db/uploads';
@@ -340,6 +341,31 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   );
   const [officials, setOfficials] = useState<Official[]>(usingSupabase ? [] : INITIAL_OFFICIALS);
   const [documentRequests, setDocumentRequests] = useState<DocumentRequest[]>(() => (usingSupabase ? [] : sample(INITIAL_DOCUMENT_REQUESTS)));
+  // Demo: sample documents that are already approved get their hash, issued the day they were last updated.
+  useEffect(() => {
+    if (usingSupabase) return;
+    let cancelled = false;
+    Promise.all(
+      documentRequests
+        .filter((d) => ISSUED.includes(d.status) && !d.documentHash)
+        .map(async (d) => {
+          const day = /^\d{4}-\d{2}-\d{2}/.test(d.updatedAt) ? d.updatedAt.slice(0, 10) : null;
+          const parsed = new Date(d.updatedAt);
+          const issuedAt = day ? `${day}T09:00:00+08:00` : Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
+          return { id: d.id, issuedAt, hash: await documentHash(d, issuedAt) };
+        }),
+    ).then((done) => {
+      if (cancelled || !done.length) return;
+      setDocumentRequests((prev) => prev.map((r) => {
+        const x = done.find((h) => h.id === r.id);
+        return x ? { ...r, issuedAt: x.issuedAt, documentHash: x.hash } : r;
+      }));
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [incidents, setIncidents] = useState<IncidentReport[]>(() => (usingSupabase ? [] : sample(INITIAL_INCIDENTS)));
   const [appointments, setAppointments] = useState<Appointment[]>(() => (usingSupabase ? [] : sample(SAMPLE_APPOINTMENTS)));
   const [priorityWeights, setPriorityWeights] = useState<Weights>(DEFAULT_WEIGHTS);
@@ -1196,13 +1222,32 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             ...(rejectionReason !== undefined ? { rejection_reason: rejectionReason } : {}),
             ...(status === 'completed' ? { completed_at: new Date().toISOString() } : {}),
           })
-          .eq('id', id),
+          .eq('id', id)
+          .select('issued_at, document_hash')
+          .maybeSingle()
+          .then((res) => {
+            // The database sets the hash and issue date the first time a request is approved.
+            const row = res.data as { issued_at: string | null; document_hash: string | null } | null;
+            if (row?.document_hash) {
+              setDocumentRequests((prev) =>
+                prev.map((r) => (r.id === id ? { ...r, issuedAt: row.issued_at ?? undefined, documentHash: row.document_hash ?? undefined } : r)),
+              );
+            }
+            return res;
+          }),
       () => setDocumentRequests((prev) => prev.map((r) => (r.id === id && beforeDoc ? beforeDoc : r))),
       () => {
         logAudit(`Updated Document Status to ${statusLabels[status]}`, 'Documents', `Request ${ref}. Staff: ${currentUser.name}`);
         addToast(`${ref}: ${statusLabels[status].toLowerCase()}`, 'The resident can see it now.', 'success');
       },
     );
+    // Demo: issue it here the way the database does (hash once, on first approval).
+    if (!supabase && beforeDoc && ISSUED.includes(status) && !beforeDoc.documentHash) {
+      const issuedAt = new Date().toISOString();
+      documentHash(beforeDoc, issuedAt).then((hash) =>
+        setDocumentRequests((prev) => prev.map((r) => (r.id === id ? { ...r, issuedAt, documentHash: hash } : r))),
+      );
+    }
     setDocumentRequests((prev) =>
       prev.map((req) => {
         if (req.id === id) {
