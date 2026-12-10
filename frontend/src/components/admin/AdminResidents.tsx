@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { isMobile, normalizeMobile } from '../../lib/phone';
-import { AlertTriangle, Search, UserCheck, UserPlus } from 'lucide-react';
+import { AlertTriangle, ScanSearch, Search, UserCheck, UserPlus } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import type { DuplicateRecordFlag, Resident, ResidentStatus } from '../../types';
 import {
@@ -63,8 +63,8 @@ const plainMatch = (m: string) =>
     .replace(/^identical address/i, 'Same address')
     .replace(/^identical contact number/i, 'Same mobile number');
 
-/** How sure the duplicate check is, in words instead of a percentage. */
-const likelihood = (score: number) => (score >= 85 ? 'Very likely the same' : score >= 60 ? 'Possibly the same' : 'Probably different');
+/** How sure the duplicate check is, in words. Pairs are flagged from 85 (lib/duplicates.ts). */
+const likelihood = (score: number) => (score >= 95 ? 'Very likely the same' : 'Possibly the same');
 
 const statusPill = (r: Resident) => <StatusPill tone={STATUS[r.status].tone}>{STATUS[r.status].label}</StatusPill>;
 
@@ -100,6 +100,7 @@ export const AdminResidents: React.FC = () => {
     updateResident,
     recordResidentAccess,
     resolveDuplicateFlag,
+    scanDuplicates,
     currentUser,
     setActiveTab,
   } = useBarangay();
@@ -260,6 +261,14 @@ export const AdminResidents: React.FC = () => {
       isIndigent: form.isIndigent,
     });
     setPanel('detail');
+  };
+
+  /** Compares every record (names, birth dates, addresses) and opens the list if it found new pairs. */
+  const checkAll = () => {
+    if (scanDuplicates() > 0) {
+      setPanel('duplicates');
+      scrollToPanel();
+    }
   };
 
   const resolve = (f: DuplicateRecordFlag, how: 'merge' | 'keep_separate' | 'false_positive') => {
@@ -545,12 +554,19 @@ export const AdminResidents: React.FC = () => {
         These records look alike. Check them against an ID or the paper records, then choose. eKapitan never merges records on its own.
       </p>
       {pendingFlags.length === 0 ? (
-        <p className="mt-4">Nothing left to check.</p>
+        <>
+          <p className="mt-4">Nothing left to check.</p>
+          <Button variant="secondary" fullWidth className="mt-3" onClick={checkAll} icon={<ScanSearch className="w-5 h-5" aria-hidden="true" />}>
+            Check all records again
+          </Button>
+        </>
       ) : (
         pendingFlags.map(f => (
           <div key={f.id} className="mt-4 pt-4 border-t border-line-soft">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="font-semibold">Possible duplicate</p>
+              <p className="font-semibold">
+                Possible duplicate <span className="font-normal text-meta text-muted">· score {f.matchScore}%</span>
+              </p>
               <StatusPill tone="warning">{likelihood(f.matchScore)}</StatusPill>
             </div>
             {f.matchingFields.length > 0 && (
@@ -608,9 +624,14 @@ export const AdminResidents: React.FC = () => {
         title="Residents"
         description={`${activeResidents.length.toLocaleString()} active residents in ${householdTotal.toLocaleString()} households.`}
         action={
-          <Button size="sm" onClick={startAdd} icon={<UserPlus className="w-5 h-5" aria-hidden="true" />}>
-            Add resident
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" size="sm" onClick={checkAll} icon={<ScanSearch className="w-5 h-5" aria-hidden="true" />}>
+              Check for duplicates
+            </Button>
+            <Button size="sm" onClick={startAdd} icon={<UserPlus className="w-5 h-5" aria-hidden="true" />}>
+              Add resident
+            </Button>
+          </div>
         }
       />
 

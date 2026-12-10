@@ -1,7 +1,8 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { normalizeMobile } from '../lib/phone';
 import { loadPublicData, toService, toOfficial, toAnnouncement, toKnowledge, friendlyDbError } from '../lib/db/publicData';
-import { loadResidents, toResident } from '../lib/db/residents';
+import { loadDuplicateFlags, loadResidents, toFlagInsert, toResident } from '../lib/db/residents';
+import { findDuplicates, flaggedPairs, orderPair, pairKey, scanAll, type Match } from '../lib/duplicates';
 import { loadRequests, saveReportNote, toAppointmentInsert, toCourtInsert, toDocumentInsert, toPrintInsert, toReportRpc } from '../lib/db/requests';
 import { uploadFile, uploadIdPhoto } from '../lib/db/uploads';
 import { loadAuditLogs, writeAudit } from '../lib/db/audit';
@@ -40,7 +41,6 @@ import {
   INITIAL_SERVICES, 
   INITIAL_RESIDENTS, 
   INITIAL_HOUSEHOLDS, 
-  INITIAL_DUPLICATE_FLAGS, 
   INITIAL_DOCUMENT_REQUESTS, 
   INITIAL_INCIDENTS, 
   INITIAL_ANNOUNCEMENTS, 
@@ -172,6 +172,8 @@ interface BarangayContextType {
   updateService: (id: string, updates: Partial<ServiceItem>) => void;
   recordResidentAccess: (id: string) => void;
   resolveDuplicateFlag: (flagId: string, resolution: 'merge' | 'keep_separate' | 'false_positive', notes: string) => void;
+  /** Staff: compare every resident record and flag pairs that may be the same person. Returns how many new. */
+  scanDuplicates: () => number;
   
   addKnowledgeItem: (item: Omit<KnowledgeBaseItem, 'id' | 'lastUpdated'>) => void;
   updateKnowledgeItem: (id: string, updates: Partial<KnowledgeBaseItem>) => void;
@@ -302,6 +304,17 @@ const SAMPLE_APPOINTMENTS: Appointment[] = [
   },
 ];
 
+/** A flag for review: `source` is archived if staff merge, `kept` stays. */
+const flagFor = (source: Resident, kept: Resident, match: Match, id: string): DuplicateRecordFlag => ({
+  id,
+  sourceResidentId: source.id,
+  matchedResidentId: kept.id,
+  matchScore: Math.round(match.score * 100),
+  matchingFields: match.fields,
+  status: 'pending_review',
+  detectedDate: new Date().toISOString(),
+});
+
 export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isAuthenticated, setIsAuthenticatedState] = useState<boolean>(false);
   const [currentRole, setCurrentRole] = useState<UserRole>('citizen');
@@ -321,7 +334,10 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [residents, setResidents] = useState<Resident[]>(usingSupabase ? [] : INITIAL_RESIDENTS);
   const [households, setHouseholds] = useState<Household[]>(usingSupabase ? [] : INITIAL_HOUSEHOLDS);
   // Duplicate warnings have no table yet: connected, they are found when a resident is added and kept for this visit.
-  const [duplicateFlags, setDuplicateFlags] = useState<DuplicateRecordFlag[]>(usingSupabase ? [] : INITIAL_DUPLICATE_FLAGS);
+  // Demo: the sample records are checked the same way as real ones.
+  const [duplicateFlags, setDuplicateFlags] = useState<DuplicateRecordFlag[]>(() =>
+    usingSupabase ? [] : scanAll(INITIAL_RESIDENTS).map(({ a, b, match }) => flagFor(...orderPair(a, b), match, 'demo-dup-' + a.id + b.id)),
+  );
   const [officials, setOfficials] = useState<Official[]>(usingSupabase ? [] : INITIAL_OFFICIALS);
   const [documentRequests, setDocumentRequests] = useState<DocumentRequest[]>(() => (usingSupabase ? [] : sample(INITIAL_DOCUMENT_REQUESTS)));
   const [incidents, setIncidents] = useState<IncidentReport[]>(() => (usingSupabase ? [] : sample(INITIAL_INCIDENTS)));
@@ -658,6 +674,11 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (cancelled) return;
         setResidents(d.residents);
         setHouseholds(d.households);
+        if (currentRole === 'admin' || currentRole === 'superadmin') {
+          loadDuplicateFlags().then((flags) => {
+            if (!cancelled) setDuplicateFlags(flags);
+          });
+        }
       },
       () => {
         if (!cancelled) addToast('Couldn’t load resident records', 'Check your connection, then refresh.', 'error');
@@ -1398,37 +1419,13 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       registeredDate: new Date().toLocaleDateString('en-CA')
     };
 
-    // Automated duplicate check simulation
-    const match = residents.find((r) => 
-      (r.lastName.toLowerCase() === data.lastName.toLowerCase() && r.birthDate === data.birthDate) ||
-      (r.contactNumber && r.contactNumber === data.contactNumber)
-    );
-
-    if (match) {
-      // List only the fields that really match, and score from them (advisory only).
-      const fields: string[] = [];
-      if (match.lastName.toLowerCase() === data.lastName.toLowerCase()) fields.push(`Same last name: ${data.lastName}`);
-      if (match.firstName.toLowerCase().split(' ')[0] === data.firstName.toLowerCase().split(' ')[0]) fields.push(`Same first name: ${data.firstName.split(' ')[0]}`);
-      if (match.birthDate === data.birthDate) fields.push(`Same birthdate: ${data.birthDate}`);
-      if (data.contactNumber && match.contactNumber === data.contactNumber) fields.push(`Same mobile number: ${data.contactNumber}`);
-      if (match.purok === data.purok) fields.push(`Same purok: ${data.purok}`);
-      const newFlag: DuplicateRecordFlag = {
-        id: 'dup-' + Date.now(),
-        sourceResidentId: newResident.id,
-        matchedResidentId: match.id,
-        matchScore: Math.min(95, 40 + fields.length * 15),
-        matchingFields: fields,
-        status: 'pending_review',
-        detectedDate: new Date().toLocaleString('en-US', { hour12: true, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
-        resolutionNotes: 'Profile matching algorithm detected potential duplicate record upon registration.'
-      };
-      setDuplicateFlags((prev) => [newFlag, ...prev]);
-      addToast(
-        'Possible duplicate record',
-        `Similar to ${match.firstName} ${match.lastName}. Flagged for review; nothing merged.`,
-        'warning'
-      );
-    }
+    // Possible duplicates (Jaro-Winkler on names, plus birth date and address). Advisory only.
+    // Connected: flagged once the record is saved (a flag points to it).
+    const found = findDuplicates(newResident, residents);
+    const flagNew = () => {
+      if (found.length) addDuplicateFlags(found.map((m) => ({ source: newResident, kept: m.other, match: m })));
+    };
+    if (!supabase) flagNew();
 
     setResidents((prev) => [newResident, ...prev]);
     if (!supabase) {
@@ -1476,6 +1473,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setResidents((prev) => prev.map((r) => (r.id === newResident.id ? { ...r, residentNumber: number } : r)));
         logAudit('Registered New Resident', 'Records', `Resident ${number}: ${newResident.firstName} ${newResident.lastName}`);
         addToast('Resident added', `Resident number ${number}.`, 'success');
+        flagNew();
       },
       (e: { message?: string }) => {
         setResidents((prev) => prev.filter((r) => r.id !== newResident.id));
@@ -1506,8 +1504,53 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   /** Staff edit of a resident record (audit-logged). */
+  /** Saves new flags (pairs already flagged in any state are skipped). Returns how many were new. */
+  const addDuplicateFlags = (pairs: { source: Resident; kept: Resident; match: Match }[]) => {
+    const known = flaggedPairs(duplicateFlags);
+    const fresh = pairs
+      .filter((p) => !known.has(pairKey(p.source.id, p.kept.id)))
+      .map((p) => flagFor(p.source, p.kept, p.match, usingSupabase ? crypto.randomUUID() : 'dup-' + p.source.id + p.kept.id));
+    if (!fresh.length) return 0;
+    setDuplicateFlags((prev) => [...fresh, ...prev]);
+    const first = fresh[0];
+    const other = pairs.find((p) => p.kept.id === first.matchedResidentId)?.kept;
+    addToast(
+      fresh.length === 1 ? 'Possible duplicate record' : `${fresh.length} possible duplicate records`,
+      fresh.length === 1 && other
+        ? `Looks like ${other.firstName} ${other.lastName} (${other.residentNumber}). Check it in Residents; nothing was merged.`
+        : 'Check them in Residents; nothing was merged.',
+      'warning',
+    );
+    const send = () => supabase!.from('duplicate_flags').upsert(fresh.map(toFlagInsert), { onConflict: 'pair_key', ignoreDuplicates: true });
+    persist('The duplicate check', send, () => setDuplicateFlags((prev) => prev.filter((f) => !fresh.some((x) => x.id === f.id))), () =>
+      logAudit('Flagged Possible Duplicate Records', 'Records', `${fresh.length} pair(s) flagged for review`),
+    );
+    return fresh.length;
+  };
+
+  const scanDuplicates = () => {
+    const found = scanAll(residents).map(({ a, b, match }) => {
+      const [source, kept] = orderPair(a, b);
+      return { source, kept, match };
+    });
+    const added = addDuplicateFlags(found);
+    if (!added) addToast('No new possible duplicates', `Checked ${residents.length.toLocaleString()} records.`, 'success');
+    return added;
+  };
+
   const updateResident = (id: string, updates: Partial<Resident>) => {
     const r = residents.find((x) => x.id === id);
+    // Name, birth date or address changed: check the edited record again.
+    const identity: (keyof Resident)[] = ['firstName', 'middleName', 'lastName', 'suffix', 'birthDate', 'address', 'householdId'];
+    if (r && identity.some((k) => k in updates && updates[k] !== r[k])) {
+      const edited = { ...r, ...updates };
+      const found = findDuplicates(edited, residents);
+      const pairs = found.map((m) => {
+        const [source, kept] = orderPair(edited, m.other);
+        return { source, kept, match: m };
+      });
+      if (pairs.length) addDuplicateFlags(pairs);
+    }
     setResidents((prev) => prev.map((x) => (x.id === id ? { ...x, ...updates } : x)));
     persist('The resident record', () => supabase!.from('residents').update(toResident(updates)).eq('id', id), () =>
       setResidents((prev) => prev.map((x) => (x.id === id && r ? r : x))),
@@ -1540,6 +1583,13 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
         return f;
       })
+    );
+    const before = duplicateFlags.find((f) => f.id === flagId);
+    const status = { merge: 'resolved_merged', keep_separate: 'resolved_kept_separate', false_positive: 'false_positive' }[resolution];
+    persist(
+      'The decision',
+      () => supabase!.from('duplicate_flags').update({ status, reviewed_by: currentUser.name, resolution_notes: notes }).eq('id', flagId),
+      () => setDuplicateFlags((prev) => prev.map((f) => (f.id === flagId && before ? before : f))),
     );
     logAudit(`Resolved Duplicate Advisory (${resolution})`, 'Records', `Flag ID ${flagId}. Reviewer: ${currentUser.name}. Notes: ${notes}`);
     addToast('Duplicate resolved', `Marked ${resolution.replace('_', ' ')}.`, 'success');
@@ -1999,6 +2049,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         registerResident,
         reloadResidents,
         resolveDuplicateFlag,
+        scanDuplicates,
         updateResident,
         addService,
         updateService,
