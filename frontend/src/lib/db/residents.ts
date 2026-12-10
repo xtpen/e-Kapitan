@@ -4,7 +4,7 @@
  * and may change only their mobile number and email (see supabase/schema.sql, residents_guard).
  */
 import { supabase } from '../supabase';
-import type { Household, Resident } from '../../types';
+import type { DuplicateRecordFlag, Household, Resident } from '../../types';
 
 export type ResidentRow = {
   id: string;
@@ -136,4 +136,50 @@ export async function loadResidents(): Promise<{ residents: Resident[]; househol
   const { data: hh, error } = await supabase.from('households').select('*');
   if (error) throw new Error(error.message);
   return { residents, households: ((hh ?? []) as HouseholdRow[]).map(h => fromHousehold(h, residents)) };
+}
+
+/* ---------- Possible duplicate records (migrations/013) ---------- */
+
+type FlagRow = {
+  id: string;
+  source_resident_id: string;
+  matched_resident_id: string;
+  match_score: number;
+  matching_fields: string[] | null;
+  status: DuplicateRecordFlag['status'];
+  detected_at: string;
+  reviewed_by: string | null;
+  resolution_notes: string | null;
+};
+
+export const fromFlag = (f: FlagRow): DuplicateRecordFlag => ({
+  id: f.id,
+  sourceResidentId: f.source_resident_id,
+  matchedResidentId: f.matched_resident_id,
+  matchScore: f.match_score,
+  matchingFields: f.matching_fields ?? [],
+  status: f.status,
+  detectedDate: f.detected_at,
+  reviewedBy: f.reviewed_by ?? undefined,
+  resolutionNotes: f.resolution_notes ?? undefined,
+});
+
+/** A new flag. Status, reviewer and time are left to the database. */
+export const toFlagInsert = (f: DuplicateRecordFlag) => ({
+  id: f.id,
+  source_resident_id: f.sourceResidentId,
+  matched_resident_id: f.matchedResidentId,
+  match_score: Math.round(f.matchScore),
+  matching_fields: f.matchingFields,
+});
+
+/** Staff with "residents" access. Before migration 013 runs, the table is missing: no flags. */
+export async function loadDuplicateFlags(): Promise<DuplicateRecordFlag[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase.from('duplicate_flags').select('*').order('detected_at', { ascending: false }).limit(1000);
+  if (error) {
+    console.warn('Could not load duplicate_flags:', error.message);
+    return [];
+  }
+  return ((data ?? []) as FlagRow[]).map(fromFlag);
 }
