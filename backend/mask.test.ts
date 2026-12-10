@@ -7,6 +7,20 @@ describe('mask', () => {
       expect(mask(`Text me at ${n} po`)).toBe('Text me at [mobile number] po');
   });
 
+  it('removes mobile numbers however they are grouped', () => {
+    for (const n of ['0917 1234 567', '0917-1234-567', '(0917) 123-4567', '0917.123.4567', '+63-917-123-4567', '+63 (917) 123 4567'])
+      expect(mask(`cp ko ${n}`)).toBe('cp ko [mobile number]');
+  });
+
+  it('removes a mobile number typed right after a tracking number', () => {
+    expect(mask('REQ-2026-0819 09171234567')).toBe('REQ-2026-0819 [mobile number]');
+  });
+
+  it('leaves long numbers that are not mobile numbers alone', () => {
+    for (const n of ['1234-5678-9012', '(02) 8642-1111', '0281234567'])
+      expect(mask(`no. ${n}`)).toBe(`no. ${n}`);
+  });
+
   it('removes email addresses', () => {
     expect(mask('email ko: juan.dela-cruz+1@gmail.com salamat')).toBe('email ko: [email] salamat');
   });
