@@ -18,6 +18,7 @@ import {
   ScrollText,
   Settings,
   ShieldCheck,
+  TrendingUp,
   TriangleAlert,
   UserCheck,
   Users,
@@ -40,6 +41,7 @@ const AREA_FOR: Record<string, AccessArea> = {
   admin_services: 'management',
   admin_chatbot: 'management',
   admin_reports: 'reports',
+  admin_trends: 'reports',
   admin_audit: 'reports',
   admin_personnel: 'users',
 };
@@ -98,6 +100,7 @@ export const adminNavGroups: NavGroup[] = [
   {
     title: 'Insights',
     items: [
+      { id: 'admin_trends', label: 'Trends', icon: icon(TrendingUp), hint: "Busy hours, workload and rising concerns" },
       { id: 'admin_reports', label: 'Reports', icon: icon(ChartColumn), hint: "Make and export reports" },
       { id: 'admin_audit', label: 'Audit logs', icon: icon(ScrollText), hint: "Who did what, and when" },
     ],

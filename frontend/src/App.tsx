@@ -98,6 +98,7 @@ const AdminServices = lazyNamed(() => import('./components/admin/AdminServices')
 const AdminOfficials = lazyNamed(() => import('./components/admin/AdminOfficials'), 'AdminOfficials');
 const AdminChatbotKnowledge = lazyNamed(() => import('./components/admin/AdminChatbotKnowledge'), 'AdminChatbotKnowledge');
 const AdminReports = lazyNamed(() => import('./components/admin/AdminReports'), 'AdminReports');
+const AdminTrends = lazyNamed(() => import('./components/admin/AdminTrends'), 'AdminTrends');
 const AdminPrograms = lazyNamed(() => import('./components/admin/AdminPrograms'), 'AdminPrograms');
 const AdminAuditLogs = lazyNamed(() => import('./components/admin/AdminAuditLogs'), 'AdminAuditLogs');
 const AdminAnnouncements = lazyNamed(() => import('./components/admin/AdminAnnouncements'), 'AdminAnnouncements');
@@ -279,6 +280,8 @@ const MainAppContent: React.FC = () => {
         return <AdminPrograms />;
       case 'admin_chatbot':
         return <AdminChatbotKnowledge />;
+      case 'admin_trends':
+        return <AdminTrends />;
       case 'admin_reports':
         return <AdminReports />;
       case 'admin_audit':

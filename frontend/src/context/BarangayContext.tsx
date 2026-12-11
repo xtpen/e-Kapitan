@@ -70,6 +70,8 @@ export interface DevActions {
   situation: (kind: DevSituation) => void;
   /** Hundreds of requests, reports and residents, to see whether long lists stay fast and tidy. */
   fillBusy: () => void;
+  /** Fourteen months of finished work, for the Trends page. */
+  fillHistory: () => void;
   /** Long names, emoji and missing details, to find text that overflows. */
   addWorstCase: () => void;
   /** Everything back to the starting sample data. */
@@ -511,6 +513,16 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               setPrintRequests((prev) => [...prev, ...d.printRequests]);
               setAnnouncements((prev) => [...prev, ...d.announcements]);
               addToast('Busy barangay', `Added ${d.residents.length} residents and ${d.documentRequests.length + d.incidents.length + d.printRequests.length} requests.`, 'info');
+            });
+          },
+          fillHistory: () => {
+            if (!demoOnly()) return;
+            void import('../data/devData').then((m) => {
+              const d = m.yearOfHistory();
+              setDocumentRequests((prev) => [...prev, ...d.documentRequests]);
+              setIncidents((prev) => [...prev, ...d.incidents]);
+              setAppointments((prev) => [...prev, ...d.appointments]);
+              addToast('A year of history', `Added ${d.documentRequests.length} documents, ${d.incidents.length} reports and ${d.appointments.length} hall visits from the past 14 months.`, 'info');
             });
           },
           addWorstCase: () => {

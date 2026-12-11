@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
-  BadgeCheck, Bell, BriefcaseBusiness, Building2, Compass, Copy, Crown, Eraser, Eye, FileWarning, FlaskConical, Gauge, Hand,
+  BadgeCheck, Bell, CalendarRange, BriefcaseBusiness, Building2, Compass, Copy, Crown, Eraser, Eye, FileWarning, FlaskConical, Gauge, Hand,
   Hourglass, Languages, MessageCircleOff, PackageCheck, RotateCcw, ServerCrash, ShieldCheck, Snail, TriangleAlert, UserX, WifiOff, ZapOff,
 } from 'lucide-react';
 import { useBarangay, type DevPersona } from '../../context/BarangayContext';
@@ -226,6 +226,7 @@ export const DeveloperPage: React.FC<{ portal: 'admin' | 'resident' }> = ({ port
       <div className="border-t border-line-soft">
         <List>
           <Action disabled={!demo} icon={<Building2 />} title="Busy barangay" sub="Adds 200 residents and 500 requests" verb="Add" onClick={() => devActions?.fillBusy()} />
+          <Action disabled={!demo} icon={<CalendarRange />} title="A year of history" sub="14 months of finished work, for Trends" verb="Add" onClick={() => devActions?.fillHistory()} />
           <Action disabled={!demo} icon={<TriangleAlert />} tone="amber" title="Worst-case data" sub="Long names, emoji, missing details" verb="Add" onClick={() => devActions?.addWorstCase()} />
           <Action disabled={!demo} icon={<RotateCcw />} tone="gray" title="Reset sample data" sub="Back to how the demo starts" verb="Reset" onClick={() => devActions?.resetData()} />
         </List>
