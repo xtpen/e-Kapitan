@@ -7,6 +7,8 @@ import { findDuplicates, flaggedPairs, orderPair, pairKey, scanAll, type Match }
 import { loadReportKeywords, loadReportRoles, loadRequests, saveReportNote, toAppointmentInsert, toCourtInsert, toDocumentInsert, toPrintInsert, toReportRpc, toScreeningUpdate } from '../lib/db/requests';
 import { DEFAULT_KEYWORDS, findRelated, higher, ruleUrgency, type Keyword } from '../lib/screening';
 import { DEFAULT_ROLE_MAP, FULL_CASELOAD, type Assignment, type RoleMap } from '../lib/assignment';
+import { SAMPLE_PROGRAMS, type Program } from '../lib/eligibility';
+import { loadPrograms, toProgram } from '../lib/db/programs';
 import { uploadFile, uploadIdPhoto } from '../lib/db/uploads';
 import { loadAuditLogs, writeAudit } from '../lib/db/audit';
 import { createInvite, loadMyAccess, loadPersonnel, toPersonnel, type StaffInvite } from '../lib/db/personnel';
@@ -153,6 +155,15 @@ interface BarangayContextType {
   /** Open reports counted as a full caseload (C in the load score). */
   fullCaseload: number;
   saveReportRoles: (roles: RoleMap, caseload: number) => void;
+  /** Barangay programs and their eligibility rules (migrations/017). Staff with resident access. */
+  programs: Program[];
+  addProgram: (data: Omit<Program, 'id'>) => Program;
+  updateProgram: (id: string, updates: Partial<Program>) => void;
+  removeProgram: (id: string) => void;
+  /** An eligibility list was exported (recorded in the audit log). */
+  noteProgramExport: (program: Program, households: number) => void;
+  /** Household profile fields used for eligibility (income bracket, 4Ps). */
+  updateHousehold: (id: string, updates: { monthlyIncomeBracket?: string; is4PsBeneficiary?: boolean }) => void;
   /** Resident fixes a request that staff returned, and sends it again for checking. */
   resubmitDocumentRequest: (id: string, changes: { purpose?: string; contactNumber?: string; appointmentDate?: string; newIdFileName?: string; note?: string }, newIdFile?: File | null) => void;
   /** Active staff who have access to one area (e.g. only staff who handle documents). */
@@ -382,6 +393,9 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [reportKeywords, setReportKeywords] = useState<Keyword[]>(DEFAULT_KEYWORDS);
   const [reportRoles, setReportRoles] = useState<RoleMap>(DEFAULT_ROLE_MAP);
   const [fullCaseload, setFullCaseload] = useState(FULL_CASELOAD);
+  const [programs, setPrograms] = useState<Program[]>(() =>
+    usingSupabase ? [] : SAMPLE_PROGRAMS.map((p, i) => ({ ...p, id: `prog-${i + 1}` })),
+  );
   /** Connected: true once migrations/016 has run (its table answered). Demo: always. */
   const [assignmentReady, setAssignmentReady] = useState(!usingSupabase);
   const [printRequests, setPrintRequests] = useState<PrintRequest[]>(() => (usingSupabase ? [] : sample(INITIAL_PRINT_REQUESTS)));
@@ -825,6 +839,77 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       cancelled = true;
     };
   }, [isAuthenticated, isStaffRole]);
+
+  /* ---------- Eligibility programs (migrations/017, lib/eligibility.ts) ---------- */
+  useEffect(() => {
+    if (!supabase || !isAuthenticated || !isStaffRole) return;
+    let cancelled = false;
+    loadPrograms().then((loaded) => {
+      if (!cancelled && loaded) setPrograms(loaded);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, isStaffRole]);
+
+  const addProgram = (data: Omit<Program, 'id'>) => {
+    const program: Program = { ...data, id: crypto.randomUUID(), updatedAt: new Date().toISOString() };
+    setPrograms((prev) => [program, ...prev]);
+    persist('The program', () => supabase!.from('programs').insert(toProgram(program)), () =>
+      setPrograms((prev) => prev.filter((p) => p.id !== program.id)),
+    );
+    logAudit('Added Program', 'Configuration', `"${program.name}" added by ${currentUser.name}`);
+    addToast('Program added', 'The list of eligible households is ready to check.', 'success');
+    return program;
+  };
+
+  const updateProgram = (id: string, updates: Partial<Program>) => {
+    const before = programs.find((p) => p.id === id);
+    setPrograms((prev) => prev.map((p) => (p.id === id ? { ...p, ...updates, updatedAt: new Date().toISOString() } : p)));
+    persist(
+      'The program',
+      async () => {
+        const res = await supabase!.from('programs').update({ ...toProgram(updates), updated_at: new Date().toISOString() }).eq('id', id).select('id');
+        if (res.error) return res;
+        return res.data?.length ? { error: null } : { error: { message: 'permission denied for programs' } };
+      },
+      () => setPrograms((prev) => prev.map((p) => (p.id === id && before ? before : p))),
+    );
+    logAudit('Updated Program', 'Configuration', `"${updates.name ?? before?.name ?? id}" (${Object.keys(updates).join(', ')}) by ${currentUser.name}`);
+    addToast('Program saved', 'The list now uses the new rules.', 'success');
+  };
+
+  const removeProgram = (id: string) => {
+    const program = programs.find((p) => p.id === id);
+    setPrograms((prev) => prev.filter((p) => p.id !== id));
+    persist('Removing the program', () => supabase!.from('programs').delete().eq('id', id), () =>
+      program && setPrograms((prev) => [program, ...prev]),
+    );
+    logAudit('Removed Program', 'Configuration', `"${program?.name ?? id}" removed by ${currentUser.name}`);
+    addToast('Program removed', program ? `“${program.name}” is gone.` : '', 'success');
+  };
+
+  const noteProgramExport = (program: Program, count: number) =>
+    logAudit('Exported Eligibility List', 'Records', `"${program.name}": ${count} household${count === 1 ? '' : 's'}. Staff: ${currentUser.name}`);
+
+  const updateHousehold = (id: string, updates: { monthlyIncomeBracket?: string; is4PsBeneficiary?: boolean }) => {
+    const before = households.find((h) => h.id === id);
+    setHouseholds((prev) => prev.map((h) => (h.id === id ? { ...h, ...updates } : h)));
+    const row: Record<string, unknown> = {};
+    if (updates.monthlyIncomeBracket !== undefined) row.monthly_income_bracket = updates.monthlyIncomeBracket;
+    if (updates.is4PsBeneficiary !== undefined) row.is_4ps_beneficiary = updates.is4PsBeneficiary;
+    persist(
+      'The household',
+      async () => {
+        const res = await supabase!.from('households').update(row).eq('id', id).select('id');
+        if (res.error) return res;
+        return res.data?.length ? { error: null } : { error: { message: 'permission denied for households' } };
+      },
+      () => setHouseholds((prev) => prev.map((h) => (h.id === id && before ? before : h))),
+    );
+    logAudit('Updated Household', 'Records', `${before?.householdNumber ?? id} (${Object.keys(updates).join(', ')}). Staff: ${currentUser.name}`);
+    addToast('Household saved', before ? `${before.householdNumber} updated.` : '', 'success');
+  };
 
   const saveReportRoles = (roles: RoleMap, caseload: number) => {
     const before = reportRoles;
@@ -2279,6 +2364,12 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         reportRoles,
         fullCaseload,
         saveReportRoles,
+        programs,
+        addProgram,
+        updateProgram,
+        removeProgram,
+        noteProgramExport,
+        updateHousehold,
         resubmitDocumentRequest,
         staffFor: (area: AccessArea) => personnel.filter((p) => p.status === 'active' && p.access.includes(area)).map((p) => p.name),
         personnel,

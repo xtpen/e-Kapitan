@@ -274,7 +274,7 @@ export const INITIAL_HOUSEHOLDS: Household[] = [
     purok: 'Purok 2 - Riverside',
     address: '#42 Sampaguita St.',
     memberCount: 4,
-    monthlyIncomeBracket: '₱25,000 - ₱40,000',
+    monthlyIncomeBracket: '₱20,000 – ₱39,999',
     is4PsBeneficiary: false,
   },
   {
@@ -285,7 +285,7 @@ export const INITIAL_HOUSEHOLDS: Household[] = [
     purok: 'Purok 1 - Centro',
     address: '#18 Ilang-Ilang Lane',
     memberCount: 2,
-    monthlyIncomeBracket: '₱15,000 - ₱25,000',
+    monthlyIncomeBracket: '₱10,000 – ₱19,999',
     is4PsBeneficiary: false,
   },
   {
@@ -296,7 +296,7 @@ export const INITIAL_HOUSEHOLDS: Household[] = [
     purok: 'Purok 4 - Pag-asa',
     address: '#7 Mabini Extension',
     memberCount: 5,
-    monthlyIncomeBracket: '₱12,000 - ₱18,000',
+    monthlyIncomeBracket: '₱10,000 – ₱19,999',
     is4PsBeneficiary: true,
   },
   {
@@ -307,7 +307,7 @@ export const INITIAL_HOUSEHOLDS: Household[] = [
     purok: 'Purok 3 - Bukidnon',
     address: '#88 Acacia St.',
     memberCount: 3,
-    monthlyIncomeBracket: '₱35,000 - ₱50,000',
+    monthlyIncomeBracket: '₱40,000 – ₱69,999',
     is4PsBeneficiary: false,
   },
   {
@@ -318,7 +318,7 @@ export const INITIAL_HOUSEHOLDS: Household[] = [
     purok: 'Purok 5 - San Roque',
     address: '#12 Camia Street',
     memberCount: 6,
-    monthlyIncomeBracket: 'Below ₱12,000',
+    monthlyIncomeBracket: 'Below ₱10,000',
     is4PsBeneficiary: true,
   }
 ];
@@ -943,3 +943,27 @@ const generateDemoResidents = (count: number): Resident[] => {
 };
 
 INITIAL_RESIDENTS.push(...generateDemoResidents(300));
+
+/** A household record for each generated family (income and 4Ps for Programs); about 1 in 10 has no income recorded. */
+{
+  const brackets = ['Below ₱10,000', '₱10,000 – ₱19,999', '₱10,000 – ₱19,999', '₱20,000 – ₱39,999', '₱20,000 – ₱39,999', '₱40,000 – ₱69,999', '₱70,000 and above'];
+  const families = new Map<string, Resident[]>();
+  for (const r of INITIAL_RESIDENTS) if (r.householdId.startsWith('hh-gen-')) families.set(r.householdId, [...(families.get(r.householdId) ?? []), r]);
+  for (const [id, members] of families) {
+    const k = Number(id.slice(7));
+    const roll = (k * 2654435761) % 1000 / 1000; // fixed per household, so every teammate sees the same
+    const head = members.find(m => m.isHouseholdHead) ?? members[0];
+    const income = roll < 0.1 ? '' : brackets[Math.floor(((roll - 0.1) / 0.9) * brackets.length)];
+    INITIAL_HOUSEHOLDS.push({
+      id,
+      householdNumber: `HH-2025-${String(k).padStart(4, '0')}`,
+      headName: [head.firstName, head.middleName, head.lastName].filter(Boolean).join(' '),
+      headResidentId: head.id,
+      purok: head.purok,
+      address: head.address,
+      memberCount: members.length,
+      monthlyIncomeBracket: income,
+      is4PsBeneficiary: income !== '' && brackets.indexOf(income) <= 1 && roll % 0.1 < 0.04,
+    });
+  }
+}
