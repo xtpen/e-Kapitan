@@ -312,7 +312,24 @@ export async function createResidentAndLink(profileId: string, r: NewResident): 
     await db().from('residents').delete().eq('id', data!.id);
     throw e;
   }
+  await startOwnHousehold(data!.id, r);
   return data!.resident_number;
+}
+
+/**
+ * A new resident from a sign-up gets their own household (they are its head), so Programs can
+ * check income and 4Ps once staff record them. If this fails the account is still verified;
+ * staff can use "Start a household" on the resident's record.
+ */
+async function startOwnHousehold(residentId: string, r: NewResident): Promise<void> {
+  const hh = await db()
+    .from('households')
+    .insert({ purok: r.purok, address: r.address.trim(), head_resident_id: residentId })
+    .select('id')
+    .single();
+  if (hh.error || !hh.data) return;
+  const res = await db().from('residents').update({ household_id: hh.data.id, is_household_head: true }).eq('id', residentId).select('id');
+  if (res.error || !res.data?.length) await db().from('households').delete().eq('id', hh.data.id);
 }
 
 export async function rejectAccount(profileId: string, reason: string): Promise<void> {

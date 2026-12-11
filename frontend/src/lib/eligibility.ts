@@ -8,6 +8,8 @@
  *
  * A rule that needs data the household doesn't have (no income bracket recorded) does not count as
  * a "no": the household goes to a "needs checking" list, so missing data never hides a family.
+ * A resident with no household record (e.g. verified from an app sign-up) counts as a household of
+ * one; rules that need the household record (income, 4Ps) are then unknown, so they are checked too.
  * The list is a draft for officials to verify; it is not a decision.
  */
 import type { Household, Resident } from '../types';
@@ -121,7 +123,7 @@ const householdCheck = (r: HouseholdRule, h: Household | undefined, members: Res
       return i < 0 ? 'unknown' : i <= r.atMost ? 'yes' : 'no';
     }
     case 'fourPs':
-      return h?.is4PsBeneficiary ? 'yes' : 'no';
+      return !h ? 'unknown' : h.is4PsBeneficiary ? 'yes' : 'no';
     case 'indigent':
       return members.some((m) => m.isIndigent) ? 'yes' : 'no';
     case 'purok':
@@ -144,16 +146,23 @@ export interface Match {
   missing: string[];
 }
 
+/** Key for a resident with no household record: they count as a household of one. */
+export const SOLO_PREFIX = 'solo:';
+
 /** Every household that is eligible or needs checking, in priority order. */
 export const matchProgram = (program: Program, households: Household[], residents: Resident[], on: Date = new Date()): Match[] => {
   const byHousehold = new Map<string, Resident[]>();
   for (const r of residents) {
-    if (r.status !== 'active' || !r.householdId) continue;
-    byHousehold.set(r.householdId, [...(byHousehold.get(r.householdId) ?? []), r]);
+    if (r.status !== 'active') continue;
+    const key = r.householdId || SOLO_PREFIX + r.id;
+    const list = byHousehold.get(key);
+    if (list) list.push(r);
+    else byHousehold.set(key, [r]);
   }
+  const householdById = new Map(households.map((h) => [h.id, h]));
   const out: Match[] = [];
   for (const [householdId, members] of byHousehold) {
-    const household = households.find((h) => h.id === householdId);
+    const household = householdById.get(householdId);
     const checks = program.householdRules.map((r) => ({ r, c: householdCheck(r, household, members) }));
     if (checks.some((x) => x.c === 'no')) continue;
     const qualifying = program.memberRules.length
@@ -167,9 +176,14 @@ export const matchProgram = (program: Program, households: Household[], resident
         ? [`${program.memberRules.map(describeMemberRule).join(', ')}: ${qualifying.map(name).join(', ')}`]
         : []),
     ];
-    const missing = checks
-      .filter((x) => x.c === 'unknown')
-      .map(() => (household?.monthlyIncomeBracket ? `Income “${household.monthlyIncomeBracket}” is not one of the brackets` : 'Income bracket not recorded'));
+    const unknown = checks.some((x) => x.c === 'unknown');
+    const missing = !unknown
+      ? []
+      : !household
+        ? ['No household record']
+        : household.monthlyIncomeBracket
+          ? [`Income “${household.monthlyIncomeBracket}” is not one of the brackets`]
+          : ['Income bracket not recorded'];
     out.push({ householdId, household, members, qualifying, result: missing.length ? 'check' : 'eligible', reasons, missing });
   }
   // Priority: lowest income first (not recorded last), then more qualifying members, then bigger households.
