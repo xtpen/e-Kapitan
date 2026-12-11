@@ -299,7 +299,8 @@ export const AdminResidents: React.FC = () => {
 
   const detailView = (r: Resident) => {
     const household = households.find(h => h.id === r.householdId);
-    const members = residents.filter(x => x.householdId === r.householdId && x.id !== r.id);
+    // No household id: they live alone as far as the records know (others without one aren't family).
+    const members = r.householdId ? residents.filter(x => x.householdId === r.householdId && x.id !== r.id) : [];
     const requests = documentRequests.filter(d => d.residentId === r.id);
     return (
       <Card>
@@ -334,7 +335,7 @@ export const AdminResidents: React.FC = () => {
           <h3 className="font-semibold text-ink">Household</h3>
           <p className="text-meta text-muted">
             {household ? `${household.householdNumber} · ` : ''}
-            {r.isHouseholdHead ? 'Head of the household' : household ? `Head: ${household.headName}` : 'Member'}
+            {!household ? 'No household record' : r.isHouseholdHead ? 'Head of the household' : `Head: ${household.headName}`}
           </p>
           {members.length > 0 && (
             <ul className="mt-0.5 text-meta flex flex-wrap gap-x-4">
@@ -358,7 +359,11 @@ export const AdminResidents: React.FC = () => {
               ))}
             </ul>
           )}
-          {household && <HouseholdProfile key={household.id} household={household} />}
+          {household ? (
+            <HouseholdProfile key={household.id} household={household} />
+          ) : (
+            r.status === 'active' && <StartHousehold resident={r} />
+          )}
         </section>
 
         <ResidentAccountRow resident={r} />
@@ -820,7 +825,8 @@ export const AdminResidents: React.FC = () => {
 const HouseholdProfile: React.FC<{ household: Household }> = ({ household }) => {
   const { updateHousehold } = useBarangay();
   const [editing, setEditing] = useState(false);
-  const [income, setIncome] = useState(household.monthlyIncomeBracket);
+  // An old free-typed income stays as it is unless a bracket is picked ("old" in the list).
+  const [income, setIncome] = useState(incomeIndex(household.monthlyIncomeBracket) >= 0 || !household.monthlyIncomeBracket ? household.monthlyIncomeBracket : 'old');
   const [fourPs, setFourPs] = useState(household.is4PsBeneficiary);
   const known = incomeIndex(household.monthlyIncomeBracket) >= 0;
   if (!editing)
@@ -847,7 +853,8 @@ const HouseholdProfile: React.FC<{ household: Household }> = ({ household }) => 
     <div className="mt-2">
       <Field label="Monthly household income">
         {p => (
-          <Select {...p} value={known ? income : ''} onChange={e => setIncome(e.target.value)}>
+          <Select {...p} value={income} onChange={e => setIncome(e.target.value)}>
+            {!known && household.monthlyIncomeBracket && <option value="old">Keep the old entry ({household.monthlyIncomeBracket})</option>}
             <option value="">Not recorded</option>
             {INCOME_BRACKETS.map(b => (
               <option key={b} value={b}>
@@ -859,20 +866,32 @@ const HouseholdProfile: React.FC<{ household: Household }> = ({ household }) => 
       </Field>
       <Checkbox label="4Ps beneficiary" checked={fourPs} onChange={e => setFourPs(e.target.checked)} />
       <div className="flex gap-2 mt-2">
-        <Button variant="secondary" size="sm" onClick={() => { setIncome(household.monthlyIncomeBracket); setFourPs(household.is4PsBeneficiary); setEditing(false); }}>
+        <Button variant="secondary" size="sm" onClick={() => { setIncome(known || !household.monthlyIncomeBracket ? household.monthlyIncomeBracket : 'old'); setFourPs(household.is4PsBeneficiary); setEditing(false); }}>
           Cancel
         </Button>
         <Button
           size="sm"
           onClick={() => {
-            const next = known || income !== household.monthlyIncomeBracket ? income : household.monthlyIncomeBracket;
-            updateHousehold(household.id, { monthlyIncomeBracket: next, is4PsBeneficiary: fourPs });
+            updateHousehold(household.id, { monthlyIncomeBracket: income === 'old' ? household.monthlyIncomeBracket : income, is4PsBeneficiary: fourPs });
             setEditing(false);
           }}
         >
           Save household
         </Button>
       </div>
+    </div>
+  );
+};
+
+/** No household record yet (e.g. verified from an app sign-up): Programs can't check income or 4Ps. */
+const StartHousehold: React.FC<{ resident: Resident }> = ({ resident }) => {
+  const { startHousehold } = useBarangay();
+  return (
+    <div className="mt-2 text-meta">
+      <p className="text-muted">No household record, so Programs can’t check their income or 4Ps.</p>
+      <Button variant="secondary" size="sm" className="mt-1.5" onClick={() => startHousehold(resident.id)}>
+        Start a household
+      </Button>
     </div>
   );
 };

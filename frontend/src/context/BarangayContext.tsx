@@ -164,6 +164,8 @@ interface BarangayContextType {
   noteProgramExport: (program: Program, households: number) => void;
   /** Household profile fields used for eligibility (income bracket, 4Ps). */
   updateHousehold: (id: string, updates: { monthlyIncomeBracket?: string; is4PsBeneficiary?: boolean }) => void;
+  /** A resident with no household record (e.g. verified from a sign-up): make one with them as head. */
+  startHousehold: (residentId: string) => void;
   /** Resident fixes a request that staff returned, and sends it again for checking. */
   resubmitDocumentRequest: (id: string, changes: { purpose?: string; contactNumber?: string; appointmentDate?: string; newIdFileName?: string; note?: string }, newIdFile?: File | null) => void;
   /** Active staff who have access to one area (e.g. only staff who handle documents). */
@@ -882,8 +884,14 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const removeProgram = (id: string) => {
     const program = programs.find((p) => p.id === id);
     setPrograms((prev) => prev.filter((p) => p.id !== id));
-    persist('Removing the program', () => supabase!.from('programs').delete().eq('id', id), () =>
-      program && setPrograms((prev) => [program, ...prev]),
+    persist(
+      'Removing the program',
+      async () => {
+        const res = await supabase!.from('programs').delete().eq('id', id).select('id');
+        if (res.error) return res;
+        return res.data?.length ? { error: null } : { error: { message: 'permission denied for programs' } };
+      },
+      () => program && setPrograms((prev) => [program, ...prev]),
     );
     logAudit('Removed Program', 'Configuration', `"${program?.name ?? id}" removed by ${currentUser.name}`);
     addToast('Program removed', program ? `“${program.name}” is gone.` : '', 'success');
@@ -909,6 +917,50 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     );
     logAudit('Updated Household', 'Records', `${before?.householdNumber ?? id} (${Object.keys(updates).join(', ')}). Staff: ${currentUser.name}`);
     addToast('Household saved', before ? `${before.householdNumber} updated.` : '', 'success');
+  };
+
+  const startHousehold = (residentId: string) => {
+    const r = residents.find((x) => x.id === residentId);
+    if (!r) return;
+    const before = { householdId: r.householdId, isHouseholdHead: r.isHouseholdHead };
+    const id = usingSupabase ? crypto.randomUUID() : `hh-${Date.now()}`;
+    const household: Household = {
+      id,
+      householdNumber: usingSupabase ? 'Saving…' : `HH-2026-${Math.floor(1000 + Math.random() * 9000)}`,
+      headName: [r.firstName, r.middleName, r.lastName, r.suffix].filter(Boolean).join(' '),
+      headResidentId: r.id,
+      purok: r.purok,
+      address: r.address,
+      memberCount: 1,
+      monthlyIncomeBracket: '',
+      is4PsBeneficiary: false,
+    };
+    setHouseholds((prev) => [...prev, household]);
+    setResidents((prev) => prev.map((x) => (x.id === residentId ? { ...x, householdId: id, isHouseholdHead: true } : x)));
+    persist(
+      'The household',
+      async () => {
+        const hh = await supabase!
+          .from('households')
+          .insert({ id, purok: r.purok, address: r.address, head_resident_id: r.id })
+          .select('household_number')
+          .single();
+        if (hh.error) return hh;
+        setHouseholds((prev) => prev.map((h) => (h.id === id ? { ...h, householdNumber: hh.data.household_number } : h)));
+        const res = await supabase!.from('residents').update({ household_id: id, is_household_head: true }).eq('id', residentId).select('id');
+        if (res.error || !res.data?.length) {
+          await supabase!.from('households').delete().eq('id', id); // don't leave an empty household behind
+          return res.error ? res : { error: { message: 'permission denied for residents' } };
+        }
+        return { error: null };
+      },
+      () => {
+        setHouseholds((prev) => prev.filter((h) => h.id !== id));
+        setResidents((prev) => prev.map((x) => (x.id === residentId ? { ...x, ...before } : x)));
+      },
+    );
+    logAudit('Started Household', 'Records', `${r.residentNumber} is now the head of a new household. Staff: ${currentUser.name}`);
+    addToast('Household started', `${r.firstName} ${r.lastName} is its head. Add the income and 4Ps below.`, 'success');
   };
 
   const saveReportRoles = (roles: RoleMap, caseload: number) => {
@@ -1736,8 +1788,8 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const registerResident = (data: Omit<Resident, 'id' | 'residentNumber' | 'registeredDate'>): Resident => {
     // Connected: the database gives the resident number (SA-YYYY-NNNN); it shows once saved.
     const resNum = usingSupabase ? 'Saving…' : `B4A-2026-${Math.floor(1000 + Math.random() * 9000)}`;
-    const newHousehold = usingSupabase && !households.some((h) => h.id === data.householdId);
-    if (newHousehold) data = { ...data, householdId: crypto.randomUUID(), isHouseholdHead: true };
+    const newHousehold = !households.some((h) => h.id === data.householdId);
+    if (newHousehold) data = { ...data, householdId: usingSupabase ? crypto.randomUUID() : data.householdId || `hh-${Date.now()}`, isHouseholdHead: true };
     const newResident: Resident = {
       ...data,
       id: usingSupabase ? crypto.randomUUID() : 'res-' + Date.now(),
@@ -1755,6 +1807,21 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     setResidents((prev) => [newResident, ...prev]);
     if (!supabase) {
+      if (newHousehold)
+        setHouseholds((prev) => [
+          ...prev,
+          {
+            id: newResident.householdId,
+            householdNumber: `HH-2026-${Math.floor(1000 + Math.random() * 9000)}`,
+            headName: `${newResident.firstName} ${newResident.lastName}`,
+            headResidentId: newResident.id,
+            purok: newResident.purok,
+            address: newResident.address,
+            memberCount: 1,
+            monthlyIncomeBracket: '',
+            is4PsBeneficiary: false,
+          },
+        ]);
       logAudit('Registered New Resident', 'Records', `Resident ${resNum}: ${newResident.firstName} ${newResident.lastName}`);
       addToast('Resident added', `Resident number ${resNum}.`, 'success');
       return newResident;
@@ -2370,6 +2437,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         removeProgram,
         noteProgramExport,
         updateHousehold,
+        startHousehold,
         resubmitDocumentRequest,
         staffFor: (area: AccessArea) => personnel.filter((p) => p.status === 'active' && p.access.includes(area)).map((p) => p.name),
         personnel,

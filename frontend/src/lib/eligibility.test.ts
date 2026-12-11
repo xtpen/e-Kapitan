@@ -69,12 +69,37 @@ describe('matchProgram', () => {
     const r = [res('A', { isIndigent: true }), res('B')];
     expect(matchProgram(prog({ householdRules: [{ kind: 'indigent' }] }), households, r, ON).map((x) => x.householdId)).toEqual(['A']);
     expect(matchProgram(prog({ householdRules: [{ kind: 'size', atLeast: 2 }] }), households, residents, ON).map((x) => x.householdId)).toEqual(['A', 'D']);
-    expect(matchProgram(prog({ householdRules: [{ kind: 'fourPs' }] }), [hh('A', { is4PsBeneficiary: true })], residents, ON).map((x) => x.householdId)).toEqual(['A']);
+    const fourPs = matchProgram(prog({ householdRules: [{ kind: 'fourPs' }] }), [hh('A', { is4PsBeneficiary: true }), hh('B')], residents, ON);
+    expect(fourPs.filter((x) => x.result === 'eligible').map((x) => x.householdId)).toEqual(['A']);
+    // B is recorded as not 4Ps (left out); C and D have no household record (to check).
+    expect(fourPs.filter((x) => x.result === 'check').map((x) => x.householdId).sort()).toEqual(['C', 'D']);
   });
   it('gives the reasons in plain words', () => {
     const a = matchProgram(seniors, households, residents, ON)[0];
     expect(a.reasons[0]).toBe('Income ₱10,000 – ₱19,999 or lower');
     expect(a.reasons[1]).toMatch(/^Senior citizen: P\d+ Cruz$/);
+  });
+});
+
+describe('residents with no household record', () => {
+  const seniors = prog({ householdRules: [{ kind: 'income', atMost: 1 }], memberRules: [{ kind: 'senior' }] });
+  it('count as a household of one, listed for checking instead of left out', () => {
+    const solo = res('', { birthDate: '1950-01-01' });
+    const m = matchProgram(seniors, [], [solo], ON);
+    expect(m).toHaveLength(1);
+    expect(m[0]).toMatchObject({ householdId: `solo:${solo.id}`, result: 'check', missing: ['No household record'] });
+    expect(m[0].qualifying).toEqual([solo]);
+  });
+  it('a missing record makes 4Ps unknown too, while member-only programs can still say eligible', () => {
+    const solo = res('', { birthDate: '1950-01-01' });
+    expect(matchProgram(prog({ householdRules: [{ kind: 'fourPs' }] }), [], [solo], ON)[0].result).toBe('check');
+    expect(matchProgram(prog({ memberRules: [{ kind: 'senior' }] }), [], [solo], ON)[0].result).toBe('eligible');
+    // A household id that has no record (e.g. removed) is treated the same way.
+    expect(matchProgram(seniors, [], [res('gone', { birthDate: '1950-01-01' })], ON)[0].missing).toEqual(['No household record']);
+  });
+  it('two residents without households stay separate', () => {
+    const m = matchProgram(prog({ memberRules: [{ kind: 'senior' }] }), [], [res('', { birthDate: '1950-01-01' }), res('', { birthDate: '1951-01-01' })], ON);
+    expect(m).toHaveLength(2);
   });
 });
 

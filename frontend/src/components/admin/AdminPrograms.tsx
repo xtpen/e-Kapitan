@@ -341,7 +341,7 @@ export const AdminPrograms: React.FC = () => {
           <Card className="mt-4">
             <h3 className="font-semibold text-ink">Needs checking: {check.length}</h3>
             <p className="text-meta text-muted mb-2">
-              These meet the other rules, but part of their record is missing. Update the household under Residents, and they move to the list above if they qualify.
+              These meet the other rules, but part of their record is missing. Under Residents, record the household’s income (or start a household for someone who has none), and they move to the list above if they qualify.
             </p>
             {table(check, '')}
           </Card>
