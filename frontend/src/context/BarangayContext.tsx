@@ -4,7 +4,8 @@ import { loadPublicData, toService, toOfficial, toAnnouncement, toKnowledge, fri
 import { loadDuplicateFlags, loadResidents, toFlagInsert, toResident } from '../lib/db/residents';
 import { ISSUED, documentHash } from '../lib/docHash';
 import { findDuplicates, flaggedPairs, orderPair, pairKey, scanAll, type Match } from '../lib/duplicates';
-import { loadRequests, saveReportNote, toAppointmentInsert, toCourtInsert, toDocumentInsert, toPrintInsert, toReportRpc } from '../lib/db/requests';
+import { loadReportKeywords, loadRequests, saveReportNote, toAppointmentInsert, toCourtInsert, toDocumentInsert, toPrintInsert, toReportRpc, toScreeningUpdate } from '../lib/db/requests';
+import { DEFAULT_KEYWORDS, findRelated, higher, ruleUrgency, type Keyword } from '../lib/screening';
 import { uploadFile, uploadIdPhoto } from '../lib/db/uploads';
 import { loadAuditLogs, writeAudit } from '../lib/db/audit';
 import { createInvite, loadMyAccess, loadPersonnel, toPersonnel, type StaffInvite } from '../lib/db/personnel';
@@ -143,6 +144,9 @@ interface BarangayContextType {
   priorityWeights: Weights;
   /** Staff with "management" access: change the weights. */
   savePriorityWeights: (weights: Weights) => void;
+  /** Words that make a report urgent or high (migrations/015). Everyone reads; management edits. */
+  reportKeywords: Keyword[];
+  saveReportKeywords: (keywords: Keyword[]) => void;
   /** Resident fixes a request that staff returned, and sends it again for checking. */
   resubmitDocumentRequest: (id: string, changes: { purpose?: string; contactNumber?: string; appointmentDate?: string; newIdFileName?: string; note?: string }, newIdFile?: File | null) => void;
   /** Active staff who have access to one area (e.g. only staff who handle documents). */
@@ -369,6 +373,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [incidents, setIncidents] = useState<IncidentReport[]>(() => (usingSupabase ? [] : sample(INITIAL_INCIDENTS)));
   const [appointments, setAppointments] = useState<Appointment[]>(() => (usingSupabase ? [] : sample(SAMPLE_APPOINTMENTS)));
   const [priorityWeights, setPriorityWeights] = useState<Weights>(DEFAULT_WEIGHTS);
+  const [reportKeywords, setReportKeywords] = useState<Keyword[]>(DEFAULT_KEYWORDS);
   const [printRequests, setPrintRequests] = useState<PrintRequest[]>(() => (usingSupabase ? [] : sample(INITIAL_PRINT_REQUESTS)));
   const [courtSlots, setCourtSlots] = useState<CourtSlot[]>(usingSupabase ? [] : COURT_SLOTS);
   const [courtReservations, setCourtReservations] = useState<CourtReservation[]>(() => (usingSupabase ? [] : sample(INITIAL_COURT_RESERVATIONS)));
@@ -781,6 +786,116 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       window.removeEventListener('focus', refresh);
     };
   }, [isAuthenticated, currentRole]);
+
+  /* ---------- Report screening (migrations/015, lib/screening.ts) ---------- */
+  // The keyword lists: everyone, guests included (the report form shows hotlines for urgent words).
+  useEffect(() => {
+    if (!supabase) return;
+    let cancelled = false;
+    loadReportKeywords().then((k) => {
+      if (!cancelled && k) setReportKeywords(k);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated]);
+
+  /*
+   * Staff browsers screen new open reports a few at a time: the AI model suggests a category and
+   * level (backend/screening.ts; the text is masked there) and TF-IDF finds a similar open report.
+   * The database already set the keyword level when the report was filed, and it keeps the higher
+   * of the two. If the AI model can't be reached, only the keyword level counts.
+   */
+  const latestIncidents = useRef(incidents);
+  latestIncidents.current = incidents;
+  const screeningIds = useRef(new Set<string>());
+  const canScreen =
+    isAuthenticated && (currentRole === 'admin' || currentRole === 'superadmin') && (myAccess === null || myAccess.includes('complaints'));
+  useEffect(() => {
+    if (!canScreen) return;
+    // Demo: the keyword level the database would have set.
+    if (!supabase && incidents.some((i) => !i.ruleUrgency)) {
+      setIncidents((prev) =>
+        prev.map((i) => {
+          if (i.ruleUrgency) return i;
+          const k = ruleUrgency(i.description, reportKeywords); // the reporter's words, like the database
+          return { ...i, ruleUrgency: k.level, matchedKeywords: k.matched, urgency: higher(k.level, i.aiUrgency) };
+        }),
+      );
+      return;
+    }
+    const since = Date.now() - 30 * 86_400_000;
+    const todo = incidents
+      .filter(
+        (i) =>
+          !i.screenedAt &&
+          i.ruleUrgency && // connected: undefined until migration 015 runs
+          i.status !== 'resolved' &&
+          i.status !== 'dismissed' &&
+          i.referenceNumber !== 'Saving…' &&
+          (!supabase || new Date(i.submittedAt).getTime() >= since) &&
+          !screeningIds.current.has(i.id),
+      )
+      .slice(0, 3);
+    if (!todo.length) return;
+    todo.forEach((i) => screeningIds.current.add(i.id));
+    (async () => {
+      for (const r of todo) {
+        const ai = await fetch('/api/screen-report', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ report: { category: r.category, title: r.title, description: r.description, location: r.location } }),
+        })
+          .then((res) => (res.ok ? res.json() : null))
+          .catch(() => null);
+        const related = findRelated(r, latestIncidents.current);
+        const patch = {
+          aiCategory: ai?.available ? ai.category : undefined,
+          aiUrgency: ai?.available ? ai.urgency : undefined,
+          relatedReportId: related?.report.id,
+          similarity: related?.similarity,
+          screenedAt: new Date().toISOString(),
+        };
+        setIncidents((prev) => prev.map((i) => (i.id === r.id ? { ...i, ...patch, urgency: higher(i.ruleUrgency, patch.aiUrgency) } : i)));
+        if (supabase) {
+          const { error } = await supabase.from('incident_reports').update(toScreeningUpdate(patch)).eq('id', r.id);
+          if (error) console.warn('Screening was not saved:', error.message);
+        }
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incidents, canScreen]);
+
+  const saveReportKeywords = (keywords: Keyword[]) => {
+    const before = reportKeywords;
+    const clean = [...new Map(keywords.map((k) => [k.phrase.trim().toLowerCase(), { ...k, phrase: k.phrase.trim().toLowerCase() }])).values()].filter(
+      (k) => k.phrase.length >= 2,
+    );
+    setReportKeywords(clean);
+    const removed = before.filter((b) => !clean.some((k) => k.phrase === b.phrase)).map((b) => b.phrase);
+    persist(
+      'The urgent words',
+      async () => {
+        if (removed.length) {
+          const del = await supabase!.from('report_keywords').delete().in('phrase', removed);
+          if (del.error) return del;
+        }
+        const up = await supabase!
+          .from('report_keywords')
+          .upsert(clean.map((k) => ({ phrase: k.phrase, level: k.level, updated_at: new Date().toISOString() })))
+          .select('phrase');
+        if (up.error) return up;
+        if (!up.data?.length && clean.length) return { error: { message: 'permission denied for report_keywords' } };
+        return { error: null };
+      },
+      () => setReportKeywords(before),
+      () => {
+        const added = clean.filter((k) => !before.some((b) => b.phrase === k.phrase && b.level === k.level)).map((k) => `${k.phrase} (${k.level})`);
+        logAudit('Changed report keywords', 'Records', [added.length && `Added ${added.join(', ')}`, removed.length && `Removed ${removed.join(', ')}`].filter(Boolean).join('. ') || 'No change');
+        addToast('Words saved', 'New reports are checked with them.', 'success');
+      },
+    );
+  };
 
   /* ---------- Priority weights (staff; migrations/012). Until it is run, the defaults apply. ---------- */
   useEffect(() => {
@@ -1349,6 +1464,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       reporterName: data.isAnonymous ? 'Anonymous Resident' : (data.reporterName || currentUser.name),
       reporterContact: data.isAnonymous ? '' : (data.reporterContact || currentUser.email),
       isAnonymous: !!data.isAnonymous,
+      isGuest: currentRole === 'guest',
       status: 'received',
       statusHistory: [
         {
@@ -2078,6 +2194,8 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setRequestPriority,
         priorityWeights,
         savePriorityWeights,
+        reportKeywords,
+        saveReportKeywords,
         resubmitDocumentRequest,
         staffFor: (area: AccessArea) => personnel.filter((p) => p.status === 'active' && p.access.includes(area)).map((p) => p.name),
         personnel,

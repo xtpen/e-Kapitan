@@ -7,6 +7,9 @@ import {
   Dog,
   Droplets,
   EyeOff,
+  HeartPulse,
+  Phone,
+  Siren,
   Lightbulb,
   MessageSquareWarning,
   MoreHorizontal,
@@ -19,6 +22,8 @@ import { useBarangay } from '../../context/BarangayContext';
 import { useT } from '../../i18n';
 import type { IncidentCategory, IncidentReport, IncidentStatus } from '../../types';
 import { INCIDENT_CATEGORIES, PUROKS } from '../../data/reference';
+import { EMERGENCY_NUMBER } from '../../config/barangay';
+import { ruleUrgency } from '../../lib/screening';
 import { buildReportStages } from '../shared/reportStages';
 import {
   Button,
@@ -56,6 +61,7 @@ const CATEGORY: Record<IncidentCategory, { label: string; icon: LucideIcon }> = 
   'Public Safety / Streetlight': { label: 'Streetlight or safety', icon: Lightbulb },
   'Stray Animal Concern': { label: 'Stray animal', icon: Dog },
   'Drainage / Flooding': { label: 'Flooding', icon: Droplets },
+  'Health or Medical Concern': { label: 'Health', icon: HeartPulse },
   'Other Community Concern': { label: 'Something else', icon: MoreHorizontal },
 };
 const categoryInfo = (c: IncidentCategory) => CATEGORY[c] ?? { label: c, icon: MessageSquareWarning };
@@ -70,13 +76,33 @@ const NEXT_STEP: Record<IncidentStatus, string> = {
   dismissed: 'This report was closed. Ask at the barangay hall if you have questions.',
 };
 
+/** Shown when a report sounds like someone is in danger right now (urgent words, lib/screening.ts). */
+const EmergencyNotice: React.FC = () => {
+  const t = useT();
+  return (
+    <div role="alert" className="mt-3 rounded-control bg-danger-bg text-danger-fg px-4 py-3 flex items-start gap-3">
+      <Siren className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+      <div className="min-w-0">
+        <p className="font-semibold">{t('If someone is in danger right now, call {number} first.', { number: EMERGENCY_NUMBER })}</p>
+        <p className="text-meta mt-0.5">{t('A report here is not an emergency call. Staff may not see it right away.')}</p>
+        <a
+          href={`tel:${EMERGENCY_NUMBER}`}
+          className="mt-2 inline-flex items-center gap-2 min-h-11 px-4 rounded-control bg-danger-fg text-white font-semibold"
+        >
+          <Phone className="w-4 h-4" aria-hidden="true" /> {t('Call {number}', { number: EMERGENCY_NUMBER })}
+        </a>
+      </div>
+    </div>
+  );
+};
+
 /**
  * Report a problem: pick the kind, add the details, send. Your reports are listed below.
  * Guests (no account) may add a name and mobile number, or leave them out; they get a tracking
  * number with a Track button, and see the reports they sent in this visit.
  */
 export const ComplaintsView: React.FC = () => {
-  const { incidents, createIncidentReport, currentUser, setActiveTab } = useBarangay();
+  const { incidents, createIncidentReport, currentUser, setActiveTab, reportKeywords } = useBarangay();
   const { isGuest } = useGuest();
   const t = useT();
   const [guestName, setGuestName] = useState('');
@@ -93,6 +119,9 @@ export const ComplaintsView: React.FC = () => {
   const [errors, setErrors] = useState<Errors>({});
   const instant = useInstantErrors({ date, location, description, files, consent, mobile: guestMobile }, () => validate(), setErrors);
   const [justFiled, setJustFiled] = useState<IncidentReport | null>(null);
+  const [filedUrgent, setFiledUrgent] = useState(false);
+  // Words like "sunog" or "hindi humihinga": point to the emergency number while they type.
+  const soundsUrgent = ruleUrgency(description, reportKeywords).level === 'urgent';
   // The tracking number arrives from the database a moment after sending ("Saving…" until then).
   const filedRef = justFiled ? (incidents.find(i => i.id === justFiled.id)?.referenceNumber ?? justFiled.referenceNumber) : '';
   useEffect(() => {
@@ -145,6 +174,7 @@ export const ComplaintsView: React.FC = () => {
     }, files);
     if (anonymous || isGuest) setMyAnonymousIds(ids => [created.id, ...ids]);
     setJustFiled(created);
+    setFiledUrgent(soundsUrgent);
     setOpenId(created.id);
     instant.reset();
     setLocation('');
@@ -188,9 +218,14 @@ export const ComplaintsView: React.FC = () => {
             {p => <Input {...p} type="date" max={todayISO()} value={date} onChange={e => setDate(e.target.value)} />}
           </Field>
 
-          <Field label={t('What happened?')} error={errors.description}>
+          <Field
+            label={t('What happened?')}
+            error={errors.description}
+            help={t("Don't type phone numbers or other people's personal details here.")}
+          >
             {p => <Textarea {...p} placeholder={t('Tell us in your own words')} value={description} onChange={e => setDescription(e.target.value)} />}
           </Field>
+          {soundsUrgent && <EmergencyNotice />}
 
           <Field label={t('Add a photo')} optional error={errors.files}>
             {p => (
@@ -248,6 +283,7 @@ export const ComplaintsView: React.FC = () => {
               <b className="font-semibold whitespace-nowrap">{filedRef}</b>
             </p>
           </div>
+          {filedUrgent && <EmergencyNotice />}
           {isGuest && (
             <div className="mt-3 pl-[52px] flex flex-wrap items-center gap-x-3 gap-y-1">
               <p className="text-meta text-ink w-full">{t('Write it down or take a screenshot. You need it to check on your report.')}</p>
