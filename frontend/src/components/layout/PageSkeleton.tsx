@@ -73,6 +73,7 @@ const BY_TAB: Record<string, SkeletonKind> = {
   admin_services: 'aServices',
   admin_programs: 'aChatbot',
   admin_chatbot: 'aChatbot',
+  admin_trends: 'aReports',
   admin_reports: 'aReports',
   admin_audit: 'aAudit',
   admin_personnel: 'aPersonnel',
