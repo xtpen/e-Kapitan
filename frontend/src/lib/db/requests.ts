@@ -103,7 +103,34 @@ export const fromIncident = (r: Row): IncidentReport => ({
   resolutionSummary: opt(r.resolution_summary),
   submittedAt: r.submitted_at,
   attachmentPaths: Array.isArray(r.attachment_paths) ? r.attachment_paths : [],
+  // Screening (migrations/015). Before it runs, these columns are missing and stay undefined.
+  urgency: opt(r.urgency),
+  ruleUrgency: opt(r.rule_urgency),
+  matchedKeywords: Array.isArray(r.matched_keywords) ? r.matched_keywords : undefined,
+  aiCategory: opt(r.ai_category),
+  aiUrgency: opt(r.ai_urgency),
+  relatedReportId: opt(r.related_report_id),
+  similarity: r.similarity == null ? undefined : Number(r.similarity),
+  screenedAt: opt(r.screened_at),
+  isGuest: r.reporter_profile_id === null,
 });
+
+/** What a staff browser saves after the AI and similarity checks (the database sets the final level). */
+export const toScreeningUpdate = (s: { aiCategory?: string; aiUrgency?: string; relatedReportId?: string; similarity?: number }) => ({
+  ai_category: s.aiCategory ?? null,
+  ai_urgency: s.aiUrgency ?? null,
+  related_report_id: s.relatedReportId ?? null,
+  similarity: s.similarity == null ? null : Math.round(s.similarity * 1000) / 1000,
+  screened_at: new Date().toISOString(),
+});
+
+/** The keyword lists (migrations/015). Anyone can read them. null: not available (migration not run). */
+export async function loadReportKeywords(): Promise<{ phrase: string; level: 'urgent' | 'high' }[] | null> {
+  if (!supabase) return null;
+  const { data, error } = await supabase.from('report_keywords').select('phrase, level').order('phrase');
+  if (error || !data?.length) return null;
+  return data as { phrase: string; level: 'urgent' | 'high' }[];
+}
 
 /** "2026-12-02 14:30" (the form's local time) → a timestamp the database understands. */
 export const localToIso = (value: string) => {

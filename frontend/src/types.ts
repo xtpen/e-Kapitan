@@ -166,7 +166,11 @@ export type IncidentCategory =
   | 'Public Safety / Streetlight' 
   | 'Stray Animal Concern' 
   | 'Drainage / Flooding' 
+  | 'Health or Medical Concern'
   | 'Other Community Concern';
+
+/** How soon a report needs attention (Chapter 3, AI Incident Screening). */
+export type ReportUrgency = 'normal' | 'high' | 'urgent';
 
 export type IncidentStatus = 
   | 'received' 
@@ -202,6 +206,21 @@ export interface IncidentReport {
   submittedAt: string;
   /** Photos or PDFs the reporter attached (private "uploads" bucket). */
   attachmentPaths?: string[];
+  /* Screening (migrations/015, lib/screening.ts). Staff only; advisory. */
+  /** Final level: the higher of the keyword level and the AI level. */
+  urgency?: ReportUrgency;
+  ruleUrgency?: ReportUrgency;
+  /** The keywords that matched. */
+  matchedKeywords?: string[];
+  aiCategory?: IncidentCategory;
+  aiUrgency?: ReportUrgency;
+  /** An open report this one may be about (TF-IDF similarity at or above the threshold). */
+  relatedReportId?: string;
+  similarity?: number;
+  /** When the AI and similarity checks ran. */
+  screenedAt?: string;
+  /** Sent without an account: unverified. */
+  isGuest?: boolean;
 }
 
 export interface Appointment {

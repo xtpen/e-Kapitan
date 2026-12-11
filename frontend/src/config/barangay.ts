@@ -8,3 +8,9 @@ export const BARANGAY = 'Sto. Angel';
 export const CITY = 'San Pablo City';
 export const PROVINCE = 'Laguna';
 
+/**
+ * Shown on the report form when a report sounds like an ongoing emergency (lib/screening.ts).
+ * 911 is the national emergency number. Add the barangay's own 24-hour hotline here once confirmed.
+ */
+export const EMERGENCY_NUMBER = '911';
+

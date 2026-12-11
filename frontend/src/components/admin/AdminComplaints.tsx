@@ -1,8 +1,10 @@
 import React, { useRef, useState } from 'react';
-import { Download, Lock, Search } from 'lucide-react';
+import { ChevronDown, Download, Lock, Search, Sparkles } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import { FileLink } from './FileLink';
-import type { IncidentCategory, IncidentReport, IncidentStatus } from '../../types';
+import type { IncidentReport, IncidentStatus, ReportUrgency } from '../../types';
+import { INCIDENT_CATEGORIES } from '../../data/reference';
+import { byUrgency, screeningFlags, type Keyword } from '../../lib/screening';
 import {
   Button,
   Card,
@@ -23,15 +25,87 @@ import {
 type StatusFilter = 'all' | 'open' | IncidentStatus;
 type Action = 'assign' | 'update' | 'hearing' | 'resolve' | 'dismiss' | null;
 
-const CATEGORIES: IncidentCategory[] = [
-  'Noise Disturbance',
-  'Neighbor Dispute',
-  'Sanitation & Garbage',
-  'Public Safety / Streetlight',
-  'Stray Animal Concern',
-  'Drainage / Flooding',
-  'Other Community Concern',
-];
+const CATEGORIES = INCIDENT_CATEGORIES;
+
+/** How soon it needs attention (lib/screening.ts). Words on the pill, never color alone. */
+const URGENCY: Record<ReportUrgency, { label: string; tone: 'danger' | 'warning' | 'neutral' }> = {
+  urgent: { label: 'Urgent', tone: 'danger' },
+  high: { label: 'High', tone: 'warning' },
+  normal: { label: 'Normal', tone: 'neutral' },
+};
+const urgencyPill = (r: IncidentReport) =>
+  r.urgency && r.urgency !== 'normal' ? (
+    <StatusPill tone={URGENCY[r.urgency].tone}>{URGENCY[r.urgency].label}</StatusPill>
+  ) : (
+    <span className="text-muted">Normal</span>
+  );
+
+/** The word lists that set the keyword level. Staff with "management" access can change them. */
+const KeywordsCard: React.FC<{ keywords: Keyword[]; canEdit: boolean; onSave: (k: Keyword[]) => void }> = ({ keywords, canEdit, onSave }) => {
+  const [open, setOpen] = useState(false);
+  const listOf = (level: Keyword['level']) => keywords.filter(k => k.level === level).map(k => k.phrase).join(', ');
+  const [draft, setDraft] = useState<{ urgent: string; high: string } | null>(null);
+  const value = draft ?? { urgent: listOf('urgent'), high: listOf('high') };
+  const parse = (text: string, level: Keyword['level']): Keyword[] =>
+    text.split(/[,\n]/).map(w => w.trim().toLowerCase()).filter(w => w.length >= 2).map(phrase => ({ phrase, level }));
+  return (
+    <Card className="mt-4">
+      <button
+        type="button"
+        className="w-full flex items-center justify-between gap-3 text-left min-h-11"
+        aria-expanded={open}
+        onClick={() => setOpen(o => !o)}
+      >
+        <span>
+          <span className="block font-semibold text-ink">How urgency is decided</span>
+          <span className="block text-meta text-muted">
+            Words in a report set its level. The AI may raise it, never lower it. Staff decide what happens.
+          </span>
+        </span>
+        <ChevronDown className={`w-5 h-5 shrink-0 transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+      </button>
+      {open && (
+        <div className="mt-1">
+          {(['urgent', 'high'] as const).map(level => (
+            <Field
+              key={level}
+              label={level === 'urgent' ? 'Urgent: someone may be in danger now' : 'High: needs attention today'}
+              help="Separate words with commas. Whole words only, so “fire” does not match “fireworks”."
+            >
+              {p => (
+                <Textarea
+                  {...p}
+                  readOnly={!canEdit}
+                  value={value[level]}
+                  onChange={e => setDraft({ ...value, [level]: e.target.value })}
+                />
+              )}
+            </Field>
+          ))}
+          {canEdit && (
+            <div className="mt-3 flex justify-end gap-3">
+              <Button size="sm" variant="secondary" disabled={!draft} onClick={() => setDraft(null)}>
+                Undo
+              </Button>
+              <Button
+                size="sm"
+                disabled={!draft}
+                onClick={() => {
+                  // A word in both lists counts as urgent.
+                  const urgent = parse(value.urgent, 'urgent');
+                  onSave([...urgent, ...parse(value.high, 'high').filter(h => !urgent.some(u => u.phrase === h.phrase))]);
+                  setDraft(null);
+                }}
+              >
+                Save words
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+};
 
 const STATUS_ORDER: IncidentStatus[] = ['received', 'assigned', 'in_progress', 'hearing_scheduled', 'resolved', 'dismissed'];
 const isOpen = (s: IncidentStatus) => s !== 'resolved' && s !== 'dismissed';
@@ -89,7 +163,8 @@ const Details: React.FC<{ rows: [string, React.ReactNode][] }> = ({ rows }) => (
 
 /** Admin · Complaints. No dedicated mockup; follows the Admin list + detail pattern (Document Requests). */
 export const AdminComplaints: React.FC = () => {
-  const { incidents, officials, staffFor, updateIncidentReportStatus, setIncidentInternalNote } = useBarangay();
+  const { incidents, officials, staffFor, updateIncidentReportStatus, setIncidentInternalNote, reportKeywords, saveReportKeywords, myAccess } =
+    useBarangay();
 
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState<StatusFilter>('open');
@@ -123,12 +198,13 @@ export const AdminComplaints: React.FC = () => {
           r.location.toLowerCase().includes(q) ||
           r.title.toLowerCase().includes(q)),
     )
-    // New and not yet assigned first, then most recently updated.
-    .sort((a, b) => Number(b.status === 'received') - Number(a.status === 'received'));
+    // Open and most urgent first, then the ones waiting longest (lib/screening.ts).
+    .sort(byUrgency);
   const selected = shown.find(r => r.id === selectedId) ?? shown[0];
 
   const newCount = incidents.filter(r => r.status === 'received').length;
   const openCount = incidents.filter(r => isOpen(r.status)).length;
+  const urgentCount = incidents.filter(r => isOpen(r.status) && r.urgency === 'urgent').length;
 
   const resetAction = () => {
     setAction(null);
@@ -172,9 +248,10 @@ export const AdminComplaints: React.FC = () => {
   const exportList = () => {
     const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
     const rows = [
-      ['Reference', 'Concern', 'Location', 'Purok', 'Reported by', 'Reported', 'Status', 'Handled by'],
+      ['Reference', 'Urgency', 'Concern', 'Location', 'Purok', 'Reported by', 'Reported', 'Status', 'Handled by'],
       ...shown.map(r => [
         r.referenceNumber,
+        URGENCY[r.urgency ?? 'normal'].label,
         r.category,
         r.location,
         r.purok,
@@ -227,6 +304,45 @@ export const AdminComplaints: React.FC = () => {
             ['Handled by', r.assignedTo ?? 'Not assigned yet'],
           ]}
         />
+
+        {r.urgency && (
+          <div className="mt-4 rounded-control border border-line bg-surface-muted px-3 py-2.5">
+            <p className="flex items-center gap-2 font-semibold text-meta">
+              <Sparkles className="w-4 h-4" aria-hidden="true" /> Screening {urgencyPill(r)}
+            </p>
+            <ul className="mt-1.5 text-meta grid gap-1">
+              <li>
+                Words: {r.matchedKeywords?.length ? <b className="font-semibold">{r.matchedKeywords.join(', ')}</b> : 'none found'} (
+                {URGENCY[r.ruleUrgency ?? 'normal'].label.toLowerCase()})
+              </li>
+              <li>
+                AI:{' '}
+                {!r.screenedAt
+                  ? 'checking…'
+                  : r.aiUrgency
+                    ? `${URGENCY[r.aiUrgency].label.toLowerCase()}${r.aiCategory ? `, ${r.aiCategory}` : ''}`
+                    : 'not available'}
+              </li>
+              {screeningFlags(r, incidents)
+                .filter(f => !f.startsWith('Checked by keywords only'))
+                .map(f => (
+                  <li key={f} className="text-warning-fg font-semibold">
+                    {f}
+                  </li>
+                ))}
+            </ul>
+            {r.relatedReportId && incidents.some(i => i.id === r.relatedReportId) && (
+              <button
+                type="button"
+                onClick={() => select(incidents.find(i => i.id === r.relatedReportId)!)}
+                className="text-meta font-semibold text-primary-strong hover:underline underline-offset-4 cursor-pointer min-h-11"
+              >
+                Open the other report
+              </button>
+            )}
+            <p className="text-caption text-muted mt-1">Advice only. It does not confirm that this happened.</p>
+          </div>
+        )}
 
         <h3 className="font-semibold text-meta mt-4 mb-1">What happened</h3>
         <p className="text-meta">{r.description}</p>
@@ -358,7 +474,9 @@ export const AdminComplaints: React.FC = () => {
     );
   };
 
-  const summary = [newCount > 0 && `${newCount} new`, openCount > 0 && `${openCount} still open`].filter(Boolean).join(', ');
+  const summary = [urgentCount > 0 && `${urgentCount} urgent`, newCount > 0 && `${newCount} new`, openCount > 0 && `${openCount} still open`]
+    .filter(Boolean)
+    .join(', ');
 
   return (
     <div className="max-w-[1280px]">
@@ -380,6 +498,7 @@ export const AdminComplaints: React.FC = () => {
 
       <div className="grid lg:grid-cols-[minmax(0,1.6fr)_minmax(320px,1fr)] gap-4 items-start">
         {/* List card: filters on top (one row on tablet/desktop; search + chips on phones), then the table. */}
+        <div className="min-w-0">
         <Card>
           <div className="grid md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)] gap-x-3 gap-y-3 [&_label]:mt-0">
             <Field label="Search">
@@ -453,10 +572,12 @@ export const AdminComplaints: React.FC = () => {
               rowLabel={r => `Open ${r.referenceNumber}, ${r.category}`}
               columns={[
                 {
+                  // Most urgent first by default (lib/screening.ts); Urgent and High show as a pill here.
                   header: 'Concern',
                   sortValue: r => r.category,
                   cell: r => (
                     <>
+                      {r.urgency && r.urgency !== 'normal' && <span className="block mb-1">{urgencyPill(r)}</span>}
                       <span className="block font-semibold text-ink">{r.category}</span>
                       <span className="block text-caption text-muted">
                         {r.location} · {r.referenceNumber}
@@ -478,7 +599,11 @@ export const AdminComplaints: React.FC = () => {
                 },
                 { header: 'Status', cell: pill, sortValue: r => STATUS_ORDER.indexOf(r.status), sortLabels: ['by step', 'by step, reversed'] },
               ]}
-              mobile={{ title: r => r.category, status: pill, meta: r => `${r.location} · ${r.referenceNumber}` }}
+              mobile={{
+                title: r => r.category,
+                status: pill,
+                meta: r => `${r.urgency && r.urgency !== 'normal' ? `${URGENCY[r.urgency].label} · ` : ''}${r.location} · ${r.referenceNumber}`,
+              }}
               empty={
                 <div className="py-6 text-center">
                   <p className="font-semibold">No reports found.</p>
@@ -488,6 +613,8 @@ export const AdminComplaints: React.FC = () => {
             />
           </div>
         </Card>
+        <KeywordsCard keywords={reportKeywords} canEdit={myAccess === null || myAccess.includes('management')} onSave={saveReportKeywords} />
+        </div>
 
         {/* Detail panel: sticks beside the list on desktop, scrolls on its own if it is taller than the screen. */}
         <div ref={detailRef} className="scroll-mt-24 lg:sticky lg:top-[96px] lg:max-h-[calc(100vh-112px)] lg:overflow-y-auto lg:rounded-card">
