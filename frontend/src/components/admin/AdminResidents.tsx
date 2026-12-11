@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { isMobile, normalizeMobile } from '../../lib/phone';
 import { AlertTriangle, ScanSearch, Search, UserCheck, UserPlus } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
-import type { DuplicateRecordFlag, Resident, ResidentStatus } from '../../types';
+import type { DuplicateRecordFlag, Household, Resident, ResidentStatus } from '../../types';
+import { INCOME_BRACKETS, incomeIndex } from '../../lib/eligibility';
 import {
   Button,
   Card,
@@ -357,6 +358,7 @@ export const AdminResidents: React.FC = () => {
               ))}
             </ul>
           )}
+          {household && <HouseholdProfile key={household.id} household={household} />}
         </section>
 
         <ResidentAccountRow resident={r} />
@@ -809,6 +811,67 @@ export const AdminResidents: React.FC = () => {
                   </Card>
                 )}
         </div>
+      </div>
+    </div>
+  );
+};
+
+/** Income bracket and 4Ps: used by Programs to find who qualifies for assistance. */
+const HouseholdProfile: React.FC<{ household: Household }> = ({ household }) => {
+  const { updateHousehold } = useBarangay();
+  const [editing, setEditing] = useState(false);
+  const [income, setIncome] = useState(household.monthlyIncomeBracket);
+  const [fourPs, setFourPs] = useState(household.is4PsBeneficiary);
+  const known = incomeIndex(household.monthlyIncomeBracket) >= 0;
+  if (!editing)
+    return (
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-meta">
+        <span>
+          Monthly income:{' '}
+          {household.monthlyIncomeBracket ? (
+            <>
+              {household.monthlyIncomeBracket}
+              {!known && <span className="text-muted"> (old entry, pick a bracket)</span>}
+            </>
+          ) : (
+            <span className="text-muted">not recorded</span>
+          )}
+        </span>
+        <span>4Ps: {household.is4PsBeneficiary ? 'Yes' : 'No'}</span>
+        <Button variant="secondary" size="sm" onClick={() => setEditing(true)}>
+          Edit household
+        </Button>
+      </div>
+    );
+  return (
+    <div className="mt-2">
+      <Field label="Monthly household income">
+        {p => (
+          <Select {...p} value={known ? income : ''} onChange={e => setIncome(e.target.value)}>
+            <option value="">Not recorded</option>
+            {INCOME_BRACKETS.map(b => (
+              <option key={b} value={b}>
+                {b}
+              </option>
+            ))}
+          </Select>
+        )}
+      </Field>
+      <Checkbox label="4Ps beneficiary" checked={fourPs} onChange={e => setFourPs(e.target.checked)} />
+      <div className="flex gap-2 mt-2">
+        <Button variant="secondary" size="sm" onClick={() => { setIncome(household.monthlyIncomeBracket); setFourPs(household.is4PsBeneficiary); setEditing(false); }}>
+          Cancel
+        </Button>
+        <Button
+          size="sm"
+          onClick={() => {
+            const next = known || income !== household.monthlyIncomeBracket ? income : household.monthlyIncomeBracket;
+            updateHousehold(household.id, { monthlyIncomeBracket: next, is4PsBeneficiary: fourPs });
+            setEditing(false);
+          }}
+        >
+          Save household
+        </Button>
       </div>
     </div>
   );

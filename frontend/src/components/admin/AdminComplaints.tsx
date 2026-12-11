@@ -1,10 +1,19 @@
 import React, { useRef, useState } from 'react';
-import { ChevronDown, Download, Lock, Search, Sparkles } from 'lucide-react';
+import { ChevronDown, Download, Lock, Search, Sparkles, UserCheck } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import { FileLink } from './FileLink';
 import type { IncidentReport, IncidentStatus, ReportUrgency } from '../../types';
 import { INCIDENT_CATEGORIES } from '../../data/reference';
 import { byUrgency, screeningFlags, type Keyword } from '../../lib/screening';
+import {
+  assigneeLabel,
+  rankOfficials,
+  recommend,
+  substituteFor,
+  why,
+  type Candidate,
+  type RoleMap,
+} from '../../lib/assignment';
 import {
   Button,
   Card,
@@ -23,7 +32,7 @@ import {
 } from '../ui';
 
 type StatusFilter = 'all' | 'open' | IncidentStatus;
-type Action = 'assign' | 'update' | 'hearing' | 'resolve' | 'dismiss' | null;
+type Action = 'assign' | 'reassign' | 'update' | 'hearing' | 'resolve' | 'dismiss' | null;
 
 const CATEGORIES = INCIDENT_CATEGORIES;
 
@@ -117,6 +126,12 @@ const ACTION_COPY: Record<Exclude<Action, null>, { label: string; field: string;
     button: 'Assign',
     help: 'For example: "The Tanod will check it today."',
   },
+  reassign: {
+    label: 'Give to someone else',
+    field: 'Message to the resident',
+    button: 'Reassign',
+    help: 'For example: "Kagawad Villanueva is on leave. Kagawad Lim will handle it."',
+  },
   update: {
     label: 'Add an update',
     field: 'What was done?',
@@ -161,10 +176,185 @@ const Details: React.FC<{ rows: [string, React.ReactNode][] }> = ({ rows }) => (
   </dl>
 );
 
+const ROLE_MATCH_WORDS = { primary: 'in charge', related: 'helps', other: '—' } as const;
+
+/** Who handles each kind of report (Table 3.9). Staff with "management" access can change it. */
+const RolesCard: React.FC<{ roles: RoleMap; caseload: number; canEdit: boolean; onSave: (r: RoleMap, caseload: number) => void }> = ({
+  roles,
+  caseload,
+  canEdit,
+  onSave,
+}) => {
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<Record<string, string> | null>(null);
+  const caseloadText = draft?.caseload ?? String(caseload);
+  const badCaseload = !/^\d{1,3}$/.test(caseloadText.trim()) || Number(caseloadText) < 1 || Number(caseloadText) > 100;
+  const key = (c: string, k: 'primary' | 'related') => `${c}|${k}`;
+  const value = (c: keyof RoleMap, k: 'primary' | 'related') => draft?.[key(c, k)] ?? roles[c][k].join(', ');
+  const list = (text: string) => text.split(/[,\n]/).map(w => w.trim()).filter(w => w.length >= 2);
+  return (
+    <Card className="mt-4">
+      <button
+        type="button"
+        className="w-full flex items-center justify-between gap-3 text-left min-h-11"
+        aria-expanded={open}
+        onClick={() => setOpen(o => !o)}
+      >
+        <span>
+          <span className="block font-semibold text-ink">Who handles each kind of report</span>
+          <span className="block text-meta text-muted">
+            Used for the suggestion: 60% the right role, 40% room in their caseload. Staff choose who gets it.
+          </span>
+        </span>
+        <ChevronDown className={`w-5 h-5 shrink-0 transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+      </button>
+      {open && (
+        <div className="mt-2">
+          <Field
+            label="Full caseload"
+            error={canEdit && badCaseload ? 'Use a whole number from 1 to 100.' : undefined}
+            help="Open reports at which an official counts as fully busy. At 10, the official in charge stays suggested until they have about 6 more open reports than one who only helps."
+          >
+            {p => (
+              <Input
+                {...p}
+                inputMode="numeric"
+                className="w-24"
+                readOnly={!canEdit}
+                value={caseloadText}
+                onChange={e => setDraft(d => ({ ...(d ?? {}), caseload: e.target.value }))}
+              />
+            )}
+          </Field>
+          <p className="text-meta text-muted mt-3">
+            Write a position (Barangay Captain) or a committee (Committee on Peace and Order) as it appears in Officials. Separate with commas.
+          </p>
+          <ul className="divide-y divide-line-soft">
+            {CATEGORIES.map(c => (
+              <li key={c} className="py-2">
+                <p className="font-semibold text-meta">{c}</p>
+                <div className="grid gap-x-3 -mt-3">
+                  {(['primary', 'related'] as const).map(k => (
+                    <Field key={k} label={k === 'primary' ? 'In charge' : 'Helps'}>
+                      {p => (
+                        <Input
+                          {...p}
+                          readOnly={!canEdit}
+                          value={value(c, k)}
+                          onChange={e => setDraft(d => ({ ...(d ?? {}), [key(c, k)]: e.target.value }))}
+                        />
+                      )}
+                    </Field>
+                  ))}
+                </div>
+              </li>
+            ))}
+          </ul>
+          {canEdit && (
+            <div className="mt-3 flex justify-end gap-3">
+              <Button size="sm" variant="secondary" disabled={!draft} onClick={() => setDraft(null)}>
+                Undo
+              </Button>
+              <Button
+                size="sm"
+                disabled={!draft || badCaseload}
+                onClick={() => {
+                  onSave(
+                    Object.fromEntries(
+                      CATEGORIES.map(c => [c, { primary: list(value(c, 'primary')), related: list(value(c, 'related')) }]),
+                    ) as RoleMap,
+                    Number(caseloadText),
+                  );
+                  setDraft(null);
+                }}
+              >
+                Save roles
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+};
+
+/** The suggestion box: who, why, and every official's score on request. */
+const Suggestion: React.FC<{
+  title: React.ReactNode;
+  pick: Candidate;
+  category: IncidentReport['category'];
+  ranked: Candidate[];
+  onUse: () => void;
+  use: string;
+}> = ({ title, pick, category, ranked, onUse, use }) => {
+  const [all, setAll] = useState(false);
+  return (
+    <div className="mt-4 rounded-control border border-line bg-surface-muted px-3 py-2.5">
+      <p className="flex items-center gap-2 font-semibold text-meta">
+        <UserCheck className="w-4 h-4" aria-hidden="true" /> Suggested
+      </p>
+      <div className="text-meta mt-1">{title}</div>
+      <p className="text-meta mt-0.5">
+        <b className="font-semibold">{assigneeLabel(pick.official)}</b>: {why(pick, category)}. Score {pick.score.toFixed(2)}.
+      </p>
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-4">
+        <Button size="sm" onClick={onUse}>
+          {use}
+        </Button>
+        <button
+          type="button"
+          aria-expanded={all}
+          onClick={() => setAll(a => !a)}
+          className="text-meta font-semibold text-primary-strong hover:underline underline-offset-4 cursor-pointer min-h-11"
+        >
+          {all ? 'Hide the scores' : 'See all scores'}
+        </button>
+      </div>
+      {all && (
+        <table className="mt-1 w-full text-caption">
+          <thead>
+            <tr className="text-left text-muted">
+              <th className="font-semibold py-1">Official</th>
+              <th className="font-semibold py-1">Role</th>
+              <th className="font-semibold py-1 text-right">Open</th>
+              <th className="font-semibold py-1 text-right">Score</th>
+            </tr>
+          </thead>
+          <tbody>
+            {ranked.map(c => (
+              <tr key={c.official.id} className="border-t border-line-soft">
+                <td className="py-1 pr-2">
+                  {c.official.name}
+                  {c.official.status === 'On Leave (Absent)' && <span className="text-warning-fg font-semibold"> (on leave)</span>}
+                </td>
+                <td className="py-1 pr-2">{ROLE_MATCH_WORDS[c.match]}</td>
+                <td className="py-1 text-right">{c.open}</td>
+                <td className="py-1 text-right">{c.score.toFixed(2)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <p className="text-caption text-muted mt-1">Score = 0.6 × role + 0.4 × room in their caseload. You decide who gets it.</p>
+    </div>
+  );
+};
+
 /** Admin · Complaints. No dedicated mockup; follows the Admin list + detail pattern (Document Requests). */
 export const AdminComplaints: React.FC = () => {
-  const { incidents, officials, staffFor, updateIncidentReportStatus, setIncidentInternalNote, reportKeywords, saveReportKeywords, myAccess } =
-    useBarangay();
+  const {
+    incidents,
+    officials,
+    staffFor,
+    updateIncidentReportStatus,
+    setIncidentInternalNote,
+    reportKeywords,
+    saveReportKeywords,
+    reportRoles,
+    fullCaseload,
+    saveReportRoles,
+    myAccess,
+  } = useBarangay();
 
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState<StatusFilter>('open');
@@ -177,14 +367,10 @@ export const AdminComplaints: React.FC = () => {
   const [internal, setInternal] = useState<string | null>(null);
   const detailRef = useRef<HTMLDivElement>(null);
 
-  const assignees = [
-    ...officials
-      .filter(o => o.status === 'Active (Incumbent)' && /kagawad|captain|tanod/i.test(o.position))
-      .map(o => `${o.name} (${o.position.replace('Barangay ', '')})`),
-    ...staffFor('complaints'),
-    'Barangay Tanod',
-    'Lupon Tagapamayapa',
-  ];
+  // Officials who are in (not on leave) first, then staff and groups. The label is what residents see.
+  const officialByLabel = new Map(officials.filter(o => o.status === 'Active (Incumbent)').map(o => [assigneeLabel(o), o]));
+  const assignees = [...officialByLabel.keys(), ...staffFor('complaints'), 'Barangay Tanod', 'Lupon Tagapamayapa'];
+  const [suggestedId, setSuggestedId] = useState<string | null>(null);
 
   const q = query.trim().toLowerCase();
   const shown = incidents
@@ -210,7 +396,17 @@ export const AdminComplaints: React.FC = () => {
     setAction(null);
     setNote('');
     setAssignee('');
+    setSuggestedId(null);
     setErrors({});
+  };
+
+  /** Open the assign (or reassign) form with the suggested official filled in. */
+  const applySuggestion = (kind: 'assign' | 'reassign', c: Candidate) => {
+    setAction(kind);
+    setAssignee(assigneeLabel(c.official));
+    setSuggestedId(c.official.id);
+    setErrors({});
+    setNote(n => n || `We gave your report to ${assigneeLabel(c.official)}. They will look into it.`);
   };
 
   const select = (r: IncidentReport) => {
@@ -230,18 +426,32 @@ export const AdminComplaints: React.FC = () => {
   const submitAction = (r: IncidentReport) => {
     if (!action) return;
     const e: typeof errors = {};
-    if (action === 'assign' && !assignee) e.assignee = 'Choose who will handle it.';
+    if ((action === 'assign' || action === 'reassign') && !assignee) e.assignee = 'Choose who will handle it.';
+    if (action === 'reassign' && assignee === r.assignedTo) e.assignee = 'Choose someone other than the current one.';
     if (note.trim().length < 5) e.note = 'Write a short message for the resident.';
     setErrors(e);
     if (Object.keys(e).length) return;
     const next: Record<Exclude<Action, null>, IncidentStatus> = {
       assign: 'assigned',
+      reassign: r.status,
       update: 'in_progress',
       hearing: 'hearing_scheduled',
       resolve: 'resolved',
       dismiss: 'dismissed',
     };
-    updateIncidentReportStatus(r.id, next[action], note.trim(), action === 'assign' ? assignee : undefined);
+    const giving = action === 'assign' || action === 'reassign';
+    // Keep who was suggested, so the agreement rate (suggested = chosen) can be measured.
+    const recommendedId =
+      action === 'assign'
+        ? recommend(r, officials, incidents, reportRoles, fullCaseload)?.pick.official.id
+        : substituteFor(r, officials, incidents, reportRoles, fullCaseload)?.substitute.official.id;
+    updateIncidentReportStatus(
+      r.id,
+      next[action],
+      note.trim(),
+      giving ? assignee : undefined,
+      giving ? { officialId: officialByLabel.get(assignee)?.id ?? null, recommendedId: recommendedId ?? suggestedId } : undefined,
+    );
     resetAction();
   };
 
@@ -275,8 +485,13 @@ export const AdminComplaints: React.FC = () => {
       r.status === 'received'
         ? ['assign', 'dismiss']
         : open
-          ? ['update', 'hearing', 'resolve', 'dismiss']
+          ? r.assignedTo
+            ? ['update', 'hearing', 'resolve', 'reassign', 'dismiss']
+            : ['update', 'hearing', 'resolve', 'dismiss']
           : [];
+    const rec = r.status === 'received' ? recommend(r, officials, incidents, reportRoles, fullCaseload) : null;
+    const away = open ? substituteFor(r, officials, incidents, reportRoles, fullCaseload) : null;
+    const ranked = rec || away ? rankOfficials(r.category, officials, incidents.filter(i => i.id !== r.id), reportRoles, fullCaseload) : [];
 
     return (
       <Card aria-live="polite">
@@ -367,11 +582,38 @@ export const AdminComplaints: React.FC = () => {
           </p>
         )}
 
+        {rec && action !== 'assign' && (
+          <Suggestion
+            category={r.category}
+            pick={rec.pick}
+            ranked={ranked}
+            use="Assign to them"
+            onUse={() => applySuggestion('assign', rec.pick)}
+            title={
+              rec.substitute ? (
+                <span className="text-warning-fg font-semibold">
+                  {assigneeLabel(rec.best.official)} fits best but is on leave. Suggested substitute:
+                </span>
+              ) : null
+            }
+          />
+        )}
+        {away && action !== 'reassign' && (
+          <Suggestion
+            category={r.category}
+            pick={away.substitute}
+            ranked={ranked}
+            use="Give it to them"
+            onUse={() => applySuggestion('reassign', away.substitute)}
+            title={<span className="text-warning-fg font-semibold">{away.away.name} is on leave. Suggested substitute:</span>}
+          />
+        )}
+
         {/* Actions, kept near the top so they are easy to reach */}
         {action ? (
           <div className="mt-4 pt-4 border-t border-line-soft">
             <h3 className="font-semibold">{ACTION_COPY[action].label}</h3>
-            {action === 'assign' && (
+            {(action === 'assign' || action === 'reassign') && (
               <Field label="Handled by" error={errors.assignee}>
                 {p => (
                   <Select {...p} value={assignee} onChange={e => setAssignee(e.target.value)}>
@@ -386,7 +628,7 @@ export const AdminComplaints: React.FC = () => {
               </Field>
             )}
             <Field label={ACTION_COPY[action].field} error={errors.note} help={ACTION_COPY[action].help}>
-              {p => <Textarea {...p} autoFocus={action !== 'assign'} value={note} onChange={e => setNote(e.target.value)} />}
+              {p => <Textarea {...p} autoFocus={action !== 'assign' && action !== 'reassign'} value={note} onChange={e => setNote(e.target.value)} />}
             </Field>
             <div className="grid grid-cols-2 gap-2.5 mt-4">
               <Button variant="secondary" onClick={resetAction}>
@@ -408,7 +650,7 @@ export const AdminComplaints: React.FC = () => {
                   <Button
                     key={a}
                     variant={a === 'dismiss' ? 'danger' : 'secondary'}
-                    className={available.length === 4 && a === 'dismiss' ? 'col-span-2' : ''}
+                    className={available.length % 2 === 0 && a === 'dismiss' ? 'col-span-2' : ''}
                     onClick={() => setAction(a)}
                   >
                     {ACTION_COPY[a].label}
@@ -614,6 +856,12 @@ export const AdminComplaints: React.FC = () => {
           </div>
         </Card>
         <KeywordsCard keywords={reportKeywords} canEdit={myAccess === null || myAccess.includes('management')} onSave={saveReportKeywords} />
+        <RolesCard
+          roles={reportRoles}
+          caseload={fullCaseload}
+          canEdit={myAccess === null || myAccess.includes('management')}
+          onSave={saveReportRoles}
+        />
         </div>
 
         {/* Detail panel: sticks beside the list on desktop, scrolls on its own if it is taller than the screen. */}

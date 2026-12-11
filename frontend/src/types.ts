@@ -201,6 +201,9 @@ export interface IncidentReport {
   }[];
   assignedTo?: string;
   assignedRole?: string;
+  /** The official the report was given to, and who the system suggested then (migrations/016). */
+  assignedOfficialId?: string;
+  recommendedOfficialId?: string;
   internalNotes?: string;
   resolutionSummary?: string;
   submittedAt: string;

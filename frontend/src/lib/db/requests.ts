@@ -7,10 +7,12 @@
  */
 import { supabase } from '../supabase';
 import type { CheckResult } from '../docHash';
+import { DEFAULT_ROLE_MAP, FULL_CASELOAD, type RoleMap } from '../assignment';
 import type {
   Appointment,
   CourtReservation,
   DocumentRequest,
+  IncidentCategory,
   IncidentReport,
   PrintRequest,
 } from '../../types';
@@ -110,6 +112,9 @@ export const fromIncident = (r: Row): IncidentReport => ({
   aiCategory: opt(r.ai_category),
   aiUrgency: opt(r.ai_urgency),
   relatedReportId: opt(r.related_report_id),
+  // Task assignment (migrations/016).
+  assignedOfficialId: opt(r.assigned_official_id),
+  recommendedOfficialId: opt(r.recommended_official_id),
   similarity: r.similarity == null ? undefined : Number(r.similarity),
   screenedAt: opt(r.screened_at),
   isGuest: r.reporter_profile_id === null,
@@ -130,6 +135,21 @@ export async function loadReportKeywords(): Promise<{ phrase: string; level: 'ur
   const { data, error } = await supabase.from('report_keywords').select('phrase, level').order('phrase');
   if (error || !data?.length) return null;
   return data as { phrase: string; level: 'urgent' | 'high' }[];
+}
+
+/** Who handles each kind of report, and the full caseload (migrations/016). Null before it runs, or for non-staff. */
+export async function loadReportRoles(): Promise<{ roles: RoleMap; caseload: number } | null> {
+  if (!supabase) return null;
+  const [{ data, error }, settings] = await Promise.all([
+    supabase.from('report_roles').select('category, primary_roles, related_roles'),
+    supabase.from('assignment_settings').select('full_caseload').maybeSingle(),
+  ]);
+  if (error || !data?.length) return null;
+  const map: RoleMap = { ...DEFAULT_ROLE_MAP };
+  for (const r of data as { category: IncidentCategory; primary_roles: string[]; related_roles: string[] }[]) {
+    if (r.category in map) map[r.category] = { primary: r.primary_roles ?? [], related: r.related_roles ?? [] };
+  }
+  return { roles: map, caseload: settings.data?.full_caseload ?? FULL_CASELOAD };
 }
 
 /** "2026-12-02 14:30" (the form's local time) → a timestamp the database understands. */

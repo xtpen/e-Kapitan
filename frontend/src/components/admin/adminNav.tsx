@@ -7,6 +7,7 @@ import {
   CircleUserRound,
   Code2,
   FileText,
+  HandHeart,
   Landmark,
   LayoutDashboard,
   LayoutGrid,
@@ -33,6 +34,7 @@ const AREA_FOR: Record<string, AccessArea> = {
   admin_court: 'court',
   admin_residents: 'residents',
   admin_accounts: 'residents',
+  admin_programs: 'residents',
   admin_officials: 'management',
   admin_announcements: 'management',
   admin_services: 'management',
@@ -81,6 +83,7 @@ export const adminNavGroups: NavGroup[] = [
     items: [
       { id: 'admin_residents', label: 'Residents', icon: icon(Users), hint: "Everyone registered in the barangay" },
       { id: 'admin_accounts', label: 'Accounts', icon: icon(UserCheck), hint: "Check new sign-ups against the resident records" },
+      { id: 'admin_programs', label: 'Programs', icon: icon(HandHeart), hint: "Which households qualify for assistance" },
       { id: 'admin_officials', label: 'Officials', icon: icon(Landmark), hint: "Who leads the barangay" },
     ],
   },
