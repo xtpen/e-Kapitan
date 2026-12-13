@@ -1485,3 +1485,607 @@ create policy "residents: staff remove unlinked new" on public.residents for del
   using ((select public.has_access('residents'))
          and created_at > now() - interval '1 hour'
          and not exists (select 1 from public.profiles p where p.resident_id = residents.id));
+
+
+-- ---------------------------------------------------------------------
+-- 19. BUG & SECURITY HARDENING FIXES (idempotent)
+-- ---------------------------------------------------------------------
+
+-- 19.1 Safe JSON header helper (avoids crash when request.headers is '')
+create or replace function public.audit_logs_stamp() returns trigger
+language plpgsql set search_path = public as $$
+declare forwarded text;
+begin
+  if public.from_app() then
+    new.user_id := auth.uid();
+    new.timestamp := now();
+    select coalesce(nullif(x.name, ''), nullif(p.full_name, ''), p.email, 'Unknown'),
+           coalesce(nullif(p.role_title, ''), p.role, 'Staff')
+      into new.user_name, new.user_role
+      from profiles p left join personnel x on x.profile_id = p.id
+     where p.id = auth.uid();
+    forwarded := nullif(current_setting('request.headers', true), '')::json ->> 'x-forwarded-for';
+    new.ip_address := nullif(trim(split_part(coalesce(forwarded, ''), ',', 1)), '');
+  end if;
+  return new;
+end $$;
+
+-- 19.2 Fix is_staff(): orphan admins without an active personnel row are not active staff.
+create or replace function public.is_staff() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (
+           select 1 from profiles pr where pr.id = auth.uid() and pr.role = 'superadmin'
+             and not exists (select 1 from personnel p where p.profile_id = pr.id and p.status <> 'active'))
+      or exists (
+           select 1 from personnel p join profiles pr on pr.id = p.profile_id
+           where p.profile_id = auth.uid() and pr.role in ('admin','superadmin')
+             and p.status = 'active')
+$$;
+
+-- 19.3 Restrict "profiles: resident staff verify" to citizen accounts only.
+drop policy if exists "profiles: resident staff verify" on public.profiles;
+create policy "profiles: resident staff verify" on public.profiles for update to authenticated
+  using ((select public.has_access('residents')) and role = 'citizen')
+  with check ((select public.has_access('residents')) and role = 'citizen');
+
+-- 19.4 Protect super_admin personnel rows from UPDATE and DELETE by non-superadmins.
+create or replace function public.personnel_guard() returns trigger
+language plpgsql set search_path = public as $$
+begin
+  if public.from_app() and coalesce(public.my_role(), '') <> 'superadmin' then
+    if tg_op = 'DELETE' then
+      if old.role = 'super_admin' or ('users' = any(old.access)) then
+        raise exception 'Only a super administrator can remove a super administrator or user-management staff.';
+      end if;
+      return old;
+    end if;
+    if (tg_op = 'UPDATE' and (old.role = 'super_admin' or ('users' = any(old.access))))
+       or (new.role = 'super_admin' and (tg_op = 'INSERT' or old.role is distinct from 'super_admin'))
+       or ('users' = any(new.access) and (tg_op = 'INSERT' or not ('users' = any(old.access)))) then
+      raise exception 'Only a super administrator can manage super administrator or user-management access.';
+    end if;
+  end if;
+  return case when tg_op = 'DELETE' then old else new end;
+end $$;
+drop trigger if exists personnel_guard on public.personnel;
+create trigger personnel_guard before insert or update or delete on public.personnel
+  for each row execute function public.personnel_guard();
+
+-- 19.5 Fix last-superadmin lockout regression when deleting or demoting the only super_admin.
+create or replace function public.personnel_sync_role() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if (tg_op in ('UPDATE', 'DELETE') and old.role = 'super_admin' and old.status = 'active' and old.profile_id is not null)
+     or exists (select 1 from personnel where role = 'super_admin') then
+    if not exists (select 1 from personnel where role = 'super_admin' and status = 'active' and profile_id is not null) then
+      raise exception 'Keep at least one active super administrator.';
+    end if;
+  end if;
+
+  if tg_op <> 'INSERT' and old.profile_id is not null
+     and (tg_op = 'DELETE' or new.profile_id is distinct from old.profile_id) then
+    update profiles set role = 'citizen', role_title = 'Resident' where id = old.profile_id;
+  end if;
+
+  if tg_op <> 'DELETE' and new.profile_id is not null then
+    update profiles set
+      role = case when new.status = 'deactivated' then 'citizen'
+                  when new.role = 'super_admin' then 'superadmin'
+                  else 'admin' end,
+      role_title = case when new.status = 'deactivated' then 'Resident' else new.position end,
+      verification_status = 'verified'
+    where id = new.profile_id;
+  end if;
+  return null;
+end $$;
+
+-- 19.6 Prevent verified residents from deleting/swapping their approved valid-id.* upload.
+drop policy if exists "uploads: delete own" on storage.objects;
+create policy "uploads: delete own" on storage.objects for delete to authenticated
+  using (
+    bucket_id = 'uploads'
+    and (storage.foldername(name))[1] = auth.uid()::text
+    and not (
+      coalesce(array_length(storage.foldername(name), 1), 0) = 1
+      and name like auth.uid()::text || '/valid-id.%'
+      and exists (select 1 from public.profiles p where p.id = auth.uid() and p.verification_status = 'verified')
+    )
+  );
+
+-- 19.7 Guard keep_verified() against non-array JSONB inputs.
+create or replace function public.keep_verified(old_reqs jsonb, new_reqs jsonb) returns jsonb
+language sql immutable set search_path = public as $$
+  with
+    old_arr as (select case when jsonb_typeof(old_reqs) = 'array' then old_reqs else '[]'::jsonb end as v),
+    new_arr as (select case when jsonb_typeof(new_reqs) = 'array' then new_reqs else '[]'::jsonb end as v)
+  select coalesce(jsonb_agg(r || jsonb_build_object('verified', coalesce((
+           select (o ->> 'verified')::boolean from old_arr, jsonb_array_elements(old_arr.v) o
+           where o ->> 'name' = r ->> 'name' and coalesce(o ->> 'filePath', '') = coalesce(r ->> 'filePath', '')
+           limit 1), false))), '[]'::jsonb)
+  from new_arr, jsonb_array_elements(new_arr.v) r
+$$;
+
+-- 19.8 Fix document_requests_guard(): Manila timezone, available_online check, INSERT past-date check,
+--      exemption reason check, and preserve appointment_time on resubmission.
+create or replace function public.document_requests_guard() returns trigger
+language plpgsql as $$
+declare
+  today_ph date := (now() at time zone 'Asia/Manila')::date;
+  svc record;
+begin
+  if not public.from_app() or public.has_access('documents') then
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    select fee, title, is_free_for_eligible, available_online into svc
+      from public.services where id = new.document_type;
+    if not found or not coalesce(svc.available_online, false) then
+      raise exception 'This document service is not available online.';
+    end if;
+    if new.appointment_date is not null and new.appointment_date < today_ph then
+      raise exception 'Pick today or a later day.';
+    end if;
+    new.status := 'submitted';
+    new.fee := svc.fee;
+    new.document_title := svc.title;
+    new.resident_name := coalesce(public.resident_full_name(new.resident_id), new.resident_name);
+    new.purok := coalesce((select purok from public.residents where id = new.resident_id), new.purok);
+    if new.is_free_due_to_exemption
+       and (not coalesce(svc.is_free_for_eligible, false)
+            or (coalesce(svc.fee, 0) > 0 and char_length(trim(coalesce(new.exemption_reason, ''))) = 0)) then
+      new.is_free_due_to_exemption := false; new.exemption_reason := null;
+    end if;
+    new.requirements_submitted := public.keep_verified('[]'::jsonb, new.requirements_submitted);
+    new.assigned_staff_id := null; new.assigned_staff_name := null;
+    new.staff_notes := null; new.rejection_reason := null; new.completed_at := null; new.resident_note := null;
+    new.verification_code := replace(gen_random_uuid()::text, '-', '');
+  else
+    if new.status not in ('returned','submitted') then
+      raise exception 'Only staff can change this request''s status.';
+    end if;
+    if new.appointment_date is not null and new.appointment_date < today_ph then
+      raise exception 'Pick today or a later day.';
+    end if;
+    new := jsonb_populate_record(old, jsonb_build_object(
+      'purpose', new.purpose,
+      'contact_number', new.contact_number,
+      'appointment_date', new.appointment_date,
+      'appointment_time', new.appointment_time,
+      'resident_note', new.resident_note,
+      'requirements_submitted', public.keep_verified(old.requirements_submitted, new.requirements_submitted),
+      'status', new.status,
+      'updated_at', now()));
+  end if;
+  return new;
+end $$;
+
+-- 19.9 Fix court_reservations_guard() & appointments_guard(): Manila dates, 60-day window, no cancelling past events.
+create or replace function public.court_reservations_guard() returns trigger
+language plpgsql as $$
+declare today_ph date := (now() at time zone 'Asia/Manila')::date;
+begin
+  if not public.from_app() or public.has_access('court') then
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    if new.date < today_ph then
+      raise exception 'Pick today or a later day.';
+    end if;
+    if new.date > today_ph + 60 then
+      raise exception 'You can book the court up to 60 days ahead.';
+    end if;
+    new.status := 'pending'; new.notes := null; new.submitted_at := now();
+    new.resident_name := coalesce(public.resident_full_name(new.resident_id), new.resident_name);
+    if exists (select 1 from public.court_closures where date = new.date) then
+      raise exception 'The court is closed on that date.';
+    end if;
+  else
+    if new.status <> 'cancelled' then
+      raise exception 'You can only cancel your booking.';
+    end if;
+    if old.date < today_ph then
+      raise exception 'You can''t cancel a booking that has already passed.';
+    end if;
+    new := jsonb_populate_record(old, jsonb_build_object('status', 'cancelled'));
+  end if;
+  return new;
+end $$;
+
+create or replace function public.appointments_guard() returns trigger
+language plpgsql as $$
+declare today_ph date := (now() at time zone 'Asia/Manila')::date;
+begin
+  if not public.from_app() or public.has_access('documents') then
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    if new.date < today_ph then
+      raise exception 'Pick today or a later day.';
+    end if;
+    new.status := 'confirmed'; new.submitted_at := now();
+    new.resident_name := coalesce(public.resident_full_name(new.resident_id), new.resident_name);
+    if extract(isodow from new.date) > 5 then
+      raise exception 'The hall is open Monday to Friday. Pick a weekday.';
+    end if;
+  else
+    if new.status <> 'cancelled' then
+      raise exception 'You can only cancel your appointment.';
+    end if;
+    if old.date < today_ph then
+      raise exception 'You can''t cancel an appointment that has already passed.';
+    end if;
+    new := jsonb_populate_record(old, jsonb_build_object('status', 'cancelled'));
+  end if;
+  return new;
+end $$;
+
+-- 19.10 Fix file_report(): safe JSON header cast, path traversal guard, title/purok validation,
+--       and do not store auth.uid() in reporter_profile_id when is_anonymous = true.
+create or replace function public.file_report(report jsonb) returns text
+language plpgsql security definer set search_path = public as $$
+declare
+  ref text;
+  ip text := nullif(trim(split_part(coalesce(nullif(current_setting('request.headers', true), '')::json ->> 'x-forwarded-for', ''), ',', 1)), '');
+  paths text[] := coalesce(array(select jsonb_array_elements_text(report -> 'attachment_paths')), '{}');
+  p text;
+  anon_flag boolean := coalesce((report ->> 'is_anonymous')::boolean, false);
+begin
+  if char_length(trim(coalesce(report ->> 'title', ''))) not between 1 and 200
+     or char_length(trim(coalesce(report ->> 'description', ''))) not between 15 and 4000
+     or char_length(trim(coalesce(report ->> 'location', ''))) not between 1 and 300
+     or char_length(coalesce(report ->> 'purok', '')) > 120
+     or char_length(coalesce(report ->> 'reporter_name', '')) > 120
+     or char_length(coalesce(report ->> 'reporter_contact', '')) > 40 then
+    raise exception 'Some details are too long or missing. Check the report and try again.';
+  end if;
+  if array_length(paths, 1) > 5 then
+    raise exception 'Attach up to 5 photos.';
+  end if;
+  foreach p in array paths loop
+    if p like '%..%' or not (p like 'guest/%' or (auth.uid() is not null and p like auth.uid()::text || '/reports/%')) then
+      raise exception 'Attach only photos you added to this report.';
+    end if;
+  end loop;
+  if auth.uid() is null or anon_flag then
+    if ip is not null and (select count(*) from incident_reports
+                           where submitted_from = ip and submitted_at > now() - interval '15 minutes') >= 5 then
+      raise exception 'Too many reports from here. Please wait a few minutes and try again.';
+    end if;
+  elsif (select count(*) from incident_reports
+         where reporter_profile_id = auth.uid() and submitted_at > now() - interval '15 minutes') >= 10 then
+    raise exception 'Too many reports. Please wait a few minutes and try again.';
+  end if;
+
+  insert into incident_reports (category, title, description, location, purok, incident_date_time,
+    reporter_name, reporter_contact, is_anonymous, attachment_paths, reporter_profile_id, status, status_history, submitted_from)
+  values (
+    report ->> 'category', trim(report ->> 'title'), trim(report ->> 'description'), trim(report ->> 'location'), report ->> 'purok',
+    (report ->> 'incident_date_time')::timestamptz,
+    case when anon_flag then '' else coalesce(report ->> 'reporter_name', '') end,
+    case when anon_flag then '' else coalesce(report ->> 'reporter_contact', '') end,
+    anon_flag,
+    paths,
+    case when anon_flag then null else auth.uid() end,
+    'received',
+    jsonb_build_array(jsonb_build_object('status', 'received', 'updatedAt', now(), 'updatedBy', 'System', 'note', 'Report received.')),
+    ip)
+  returning reference_number into ref;
+  return ref;
+end $$;
+grant execute on function public.file_report(jsonb) to anon, authenticated;
+
+-- 19.11 Keep knowledge_base.last_updated accurate on every update.
+create or replace function public.knowledge_base_touch() returns trigger
+language plpgsql as $$
+begin
+  new.last_updated := now();
+  return new;
+end $$;
+drop trigger if exists knowledge_base_touch on public.knowledge_base;
+create trigger knowledge_base_touch before update on public.knowledge_base
+  for each row execute function public.knowledge_base_touch();
+
+-- 19.12 Return document_type and validity_months from verify_document().
+drop function if exists public.verify_document(text);
+create or replace function public.verify_document(code text)
+returns table (
+  reference_number text,
+  document_type text,
+  document_title text,
+  resident_name text,
+  status text,
+  completed_at timestamptz,
+  validity_months integer
+)
+language sql stable security definer set search_path = public as $$
+  select d.reference_number, d.document_type, d.document_title, d.resident_name, d.status, d.completed_at, s.validity_months
+  from document_requests d
+  left join services s on s.id = d.document_type
+  where d.verification_code = trim(code) and d.status in ('approved', 'ready_for_release', 'completed')
+$$;
+grant execute on function public.verify_document(text) to anon, authenticated;
+
+
+-- ---------------------------------------------------------------------
+-- 20. EMPLOYED PLATFORM CAPABILITIES (idempotent)
+--     Notifications, Duplicate Flags, Barangay Settings & Hall Closures,
+--     Payment/Expiry columns, Server-side Audit Triggers, and Atomic RPCs.
+-- ---------------------------------------------------------------------
+
+-- 20.1 Persistent notifications table
+create table if not exists public.notifications (
+  id         uuid primary key default gen_random_uuid(),
+  user_id    uuid not null references public.profiles(id) on delete cascade,
+  title      text not null check (char_length(title) between 1 and 200),
+  body       text not null default '' check (char_length(body) <= 1000),
+  kind       text not null default 'info',
+  ref_id     text,
+  tab        text,
+  read_at    timestamptz,
+  created_at timestamptz not null default now()
+);
+create index if not exists notifications_user_created_idx on public.notifications (user_id, created_at desc);
+alter table public.notifications enable row level security;
+drop policy if exists "notifications: read own" on public.notifications;
+create policy "notifications: read own" on public.notifications for select to authenticated
+  using (user_id = (select auth.uid()));
+drop policy if exists "notifications: mark own read" on public.notifications;
+create policy "notifications: mark own read" on public.notifications for update to authenticated
+  using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
+drop policy if exists "notifications: staff insert" on public.notifications;
+create policy "notifications: staff insert" on public.notifications for insert to authenticated
+  with check ((select public.is_staff()));
+
+-- 20.2 Persistent duplicate resident flags table
+create table if not exists public.duplicate_record_flags (
+  id                  text primary key,
+  source_resident_id  uuid not null references public.residents(id) on delete cascade,
+  matched_resident_id uuid not null references public.residents(id) on delete cascade,
+  match_score         integer not null check (match_score between 0 and 100),
+  matching_fields     text[] not null default '{}',
+  status              text not null default 'pending_review'
+    check (status in ('pending_review', 'resolved_merged', 'resolved_kept_separate', 'false_positive')),
+  detected_at         timestamptz not null default now(),
+  reviewed_by         text,
+  resolution_notes    text not null default ''
+);
+alter table public.duplicate_record_flags enable row level security;
+drop policy if exists "duplicate flags: residents staff" on public.duplicate_record_flags;
+create policy "duplicate flags: residents staff" on public.duplicate_record_flags for all to authenticated
+  using ((select public.has_access('residents'))) with check ((select public.has_access('residents')));
+
+-- 20.3 Barangay settings & hall closures tables
+create table if not exists public.barangay_settings (
+  key        text primary key,
+  value      text not null,
+  updated_at timestamptz not null default now()
+);
+alter table public.barangay_settings enable row level security;
+drop policy if exists "barangay settings: public read" on public.barangay_settings;
+create policy "barangay settings: public read" on public.barangay_settings for select to anon, authenticated
+  using (true);
+drop policy if exists "barangay settings: management write" on public.barangay_settings;
+create policy "barangay settings: management write" on public.barangay_settings for all to authenticated
+  using ((select public.has_access('management'))) with check ((select public.has_access('management')));
+
+create table if not exists public.hall_closures (
+  date       date primary key,
+  reason     text not null check (char_length(trim(reason)) between 1 and 200),
+  created_at timestamptz not null default now()
+);
+alter table public.hall_closures enable row level security;
+drop policy if exists "hall closures: public read" on public.hall_closures;
+create policy "hall closures: public read" on public.hall_closures for select to anon, authenticated
+  using (true);
+drop policy if exists "hall closures: management write" on public.hall_closures;
+create policy "hall closures: management write" on public.hall_closures for all to authenticated
+  using ((select public.has_access('management'))) with check ((select public.has_access('management')));
+
+-- Enforce hall_closures inside appointments_guard()
+create or replace function public.appointments_guard() returns trigger
+language plpgsql as $$
+declare today_ph date := (now() at time zone 'Asia/Manila')::date;
+begin
+  if not public.from_app() or public.has_access('documents') then
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    if new.date < today_ph then
+      raise exception 'Pick today or a later day.';
+    end if;
+    if extract(isodow from new.date) > 5 then
+      raise exception 'The hall is open Monday to Friday. Pick a weekday.';
+    end if;
+    if exists (select 1 from public.hall_closures where date = new.date) then
+      raise exception 'The barangay hall is closed on that date.';
+    end if;
+    new.status := 'confirmed'; new.submitted_at := now();
+    new.resident_name := coalesce(public.resident_full_name(new.resident_id), new.resident_name);
+  else
+    if new.status <> 'cancelled' then
+      raise exception 'You can only cancel your appointment.';
+    end if;
+    if old.date < today_ph then
+      raise exception 'You can''t cancel an appointment that has already passed.';
+    end if;
+    new := jsonb_populate_record(old, jsonb_build_object('status', 'cancelled'));
+  end if;
+  return new;
+end $$;
+
+-- 20.4 Payment & issuance tracking columns on document_requests
+alter table public.document_requests
+  add column if not exists payment_status text not null default 'unpaid'
+    check (payment_status in ('unpaid', 'paid', 'exempt')),
+  add column if not exists amount_paid numeric(10,2) not null default 0,
+  add column if not exists or_number text,
+  add column if not exists paid_at timestamptz,
+  add column if not exists issued_at timestamptz,
+  add column if not exists expires_at timestamptz;
+
+-- 20.5 Server-side audit trigger for sensitive mutations (cannot be bypassed by direct API calls)
+create or replace function public.audit_sensitive_change() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  actor_id uuid := auth.uid();
+  actor_name text := 'System';
+  actor_role text := 'System';
+  summary text;
+begin
+  if actor_id is not null then
+    select coalesce(nullif(x.name, ''), nullif(p.full_name, ''), p.email, 'Staff'),
+           coalesce(nullif(p.role_title, ''), p.role, 'Staff')
+      into actor_name, actor_role
+      from profiles p left join personnel x on x.profile_id = p.id
+     where p.id = actor_id;
+  end if;
+  summary := format('%s on %s (id=%s)', tg_op, tg_table_name,
+    coalesce(case when tg_op = 'DELETE' then to_jsonb(old) ->> 'id' else to_jsonb(new) ->> 'id' end, 'n/a'));
+  insert into public.audit_logs (user_id, user_name, user_role, action, category, details)
+  values (
+    actor_id,
+    actor_name,
+    actor_role,
+    format('DB %s %s', tg_op, tg_table_name),
+    case when tg_table_name in ('personnel', 'profiles', 'staff_invites') then 'Security'
+         when tg_table_name in ('services', 'court_closures', 'hall_closures') then 'Configuration'
+         else 'Records' end,
+    summary
+  );
+  return null;
+end $$;
+
+drop trigger if exists audit_personnel_change on public.personnel;
+create trigger audit_personnel_change after insert or update or delete on public.personnel
+  for each row execute function public.audit_sensitive_change();
+
+drop trigger if exists audit_services_change on public.services;
+create trigger audit_services_change after insert or update or delete on public.services
+  for each row execute function public.audit_sensitive_change();
+
+drop trigger if exists audit_staff_invites_change on public.staff_invites;
+create trigger audit_staff_invites_change after insert or update or delete on public.staff_invites
+  for each row execute function public.audit_sensitive_change();
+
+-- 20.6 Atomic create_resident_and_link() RPC (prevents orphaned resident records)
+create or replace function public.create_resident_and_link(p_profile_id uuid, p_resident jsonb)
+returns text
+language plpgsql security definer set search_path = public as $$
+declare
+  v_id uuid;
+  v_num text;
+  v_birth date := (p_resident ->> 'birth_date')::date;
+begin
+  if not public.has_access('residents') then
+    raise exception 'Your account does not have access to verify residents.';
+  end if;
+  insert into public.residents (
+    first_name, middle_name, last_name, birth_date, gender, civil_status,
+    address, purok, contact_number, email, is_senior
+  ) values (
+    trim(p_resident ->> 'first_name'),
+    nullif(trim(coalesce(p_resident ->> 'middle_name', '')), ''),
+    trim(p_resident ->> 'last_name'),
+    v_birth,
+    p_resident ->> 'gender',
+    p_resident ->> 'civil_status',
+    trim(p_resident ->> 'address'),
+    p_resident ->> 'purok',
+    coalesce(p_resident ->> 'contact_number', ''),
+    nullif(trim(coalesce(p_resident ->> 'email', '')), ''),
+    extract(year from age(current_date, v_birth)) >= 60
+  )
+  returning id, resident_number into v_id, v_num;
+
+  update public.profiles
+     set resident_id = v_id,
+         verification_status = 'verified',
+         rejection_reason = null,
+         verified_at = now()
+   where id = p_profile_id and role = 'citizen';
+
+  if not found then
+    raise exception 'Citizen account not found.';
+  end if;
+  return v_num;
+end $$;
+grant execute on function public.create_resident_and_link(uuid, jsonb) to authenticated;
+
+-- 20.7 Rejected citizen re-application RPC
+create or replace function public.reapply_verification(p_full_name text, p_mobile text, p_address text)
+returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  update public.profiles
+     set full_name = trim(p_full_name),
+         mobile = trim(p_mobile),
+         address = trim(p_address),
+         verification_status = 'pending',
+         rejection_reason = null
+   where id = auth.uid()
+     and role = 'citizen'
+     and verification_status = 'rejected';
+  if not found then
+    raise exception 'Only a turned-down resident account can re-apply.';
+  end if;
+end $$;
+grant execute on function public.reapply_verification(text, text, text) to authenticated;
+
+
+-- ---------------------------------------------------------------------
+-- 21. PERFORMANCE INDEXES & SCHEMA HYGIENE (idempotent)
+-- ---------------------------------------------------------------------
+create extension if not exists pg_trgm;
+
+-- Profiles & account review / linking
+create index if not exists profiles_role_status_verified_idx
+  on public.profiles (role, verification_status, verified_at desc);
+create index if not exists profiles_lower_email_idx
+  on public.profiles (lower(email));
+create index if not exists profiles_full_name_trgm_idx
+  on public.profiles using gin (full_name gin_trgm_ops);
+
+-- Residents & fuzzy/duplicate lookup
+create index if not exists residents_status_last_name_idx
+  on public.residents (status, last_name, id);
+create index if not exists residents_contact_idx
+  on public.residents (contact_number);
+create index if not exists residents_lower_email_idx
+  on public.residents (lower(email)) where email is not null;
+create index if not exists residents_last_name_trgm_idx
+  on public.residents using gin (last_name gin_trgm_ops);
+create index if not exists residents_first_name_trgm_idx
+  on public.residents using gin (first_name gin_trgm_ops);
+create index if not exists residents_number_trgm_idx
+  on public.residents using gin (resident_number gin_trgm_ops);
+
+-- Request tables (loadRequests ordering + availability RPCs)
+create index if not exists document_requests_submitted_idx
+  on public.document_requests (submitted_at desc, id);
+create index if not exists incident_reports_submitted_idx
+  on public.incident_reports (submitted_at desc, id);
+create index if not exists print_requests_submitted_idx
+  on public.print_requests (submitted_at desc, id);
+create index if not exists court_reservations_submitted_idx
+  on public.court_reservations (submitted_at desc, id);
+create index if not exists court_reservations_date_slot_idx
+  on public.court_reservations (date, slot_id);
+create index if not exists appointments_submitted_idx
+  on public.appointments (submitted_at desc, id);
+create index if not exists appointments_date_idx
+  on public.appointments (date);
+create index if not exists staff_invites_unused_personnel_idx
+  on public.staff_invites (personnel_id) where used_at is null;
+
+-- JSONB array type guards
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'document_requests_reqs_is_array') then
+    alter table public.document_requests
+      add constraint document_requests_reqs_is_array check (jsonb_typeof(requirements_submitted) = 'array') not valid;
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'incident_reports_history_is_array') then
+    alter table public.incident_reports
+      add constraint incident_reports_history_is_array check (jsonb_typeof(status_history) = 'array') not valid;
+  end if;
+end $$;

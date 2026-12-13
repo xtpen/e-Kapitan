@@ -132,26 +132,32 @@ export const ComplaintsView: React.FC = () => {
       return;
     }
 
-    const created = createIncidentReport({
-      category,
-      title: `${category}: ${location.trim()}`,
-      description: description.trim(),
-      location: location.trim(),
-      purok,
-      incidentDateTime: date,
-      ...(isGuest
-        ? { isAnonymous: !guestName.trim(), reporterName: guestName.trim() || 'Anonymous Guest', reporterContact: guestMobile.trim() ? normalizeMobile(guestMobile) : 'Not provided' }
-        : { isAnonymous: anonymous, reporterName: currentUser.name, reporterContact: currentUser.email }),
-    }, files);
-    if (anonymous || isGuest) setMyAnonymousIds(ids => [created.id, ...ids]);
-    setJustFiled(created);
-    setOpenId(created.id);
-    instant.reset();
-    setLocation('');
-    setDescription('');
-    setFiles([]);
-    setAnonymous(false);
-    setConsent(false);
+    createIncidentReport(
+      {
+        category,
+        title: `${category}: ${location.trim()}`,
+        description: description.trim(),
+        location: location.trim(),
+        purok,
+        incidentDateTime: date,
+        ...(isGuest
+          ? { isAnonymous: !guestName.trim(), reporterName: guestName.trim() || 'Anonymous Guest', reporterContact: guestMobile.trim() ? normalizeMobile(guestMobile) : 'Not provided' }
+          : { isAnonymous: anonymous, reporterName: currentUser.name, reporterContact: currentUser.email }),
+      },
+      files,
+      saved => {
+        if (!saved) return;
+        if (anonymous || isGuest) setMyAnonymousIds(ids => [saved.id, ...ids]);
+        setJustFiled(saved);
+        setOpenId(saved.id);
+        instant.reset();
+        setLocation('');
+        setDescription('');
+        setFiles([]);
+        setAnonymous(false);
+        setConsent(false);
+      },
+    );
   };
 
   return (

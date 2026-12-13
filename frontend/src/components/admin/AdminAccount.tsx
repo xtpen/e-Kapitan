@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Check, KeyRound, LogOut, MonitorSmartphone, ShieldCheck } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
+import { friendlyAuthError, supabase, usingSupabase } from '../../lib/supabase';
 import type { AccessArea } from '../../types';
 import { Button, Card, CardHeader, Field, PageHeader, PasswordInput, StatusPill, initialsOf, useInstantErrors } from '../ui';
 
@@ -33,6 +34,7 @@ export const AdminAccount: React.FC = () => {
   const [newPw, setNewPw] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
   const [errors, setErrors] = useState<{ current?: string; next?: string; confirm?: string }>({});
+  const [savingPw, setSavingPw] = useState(false);
   const [confirmOut, setConfirmOut] = useState(false);
 
   const closePw = () => {
@@ -53,11 +55,26 @@ export const AdminAccount: React.FC = () => {
   };
   useInstantErrors({ current: currentPw, next: newPw, confirm: confirmPw }, checkPw, setErrors);
 
-  const savePw = (e: React.FormEvent) => {
+  const savePw = async (e: React.FormEvent) => {
     e.preventDefault();
     const errs = checkPw();
     setErrors(errs);
-    if (Object.keys(errs).length) return;
+    if (Object.keys(errs).length || savingPw) return;
+    if (usingSupabase && supabase) {
+      setSavingPw(true);
+      const { error: checkErr } = await supabase.auth.signInWithPassword({ email: currentUser.email, password: currentPw });
+      if (checkErr) {
+        setSavingPw(false);
+        setErrors({ current: 'Your current password is incorrect.' });
+        return;
+      }
+      const { error: updateErr } = await supabase.auth.updateUser({ password: newPw });
+      setSavingPw(false);
+      if (updateErr) {
+        addToast('Password not changed', friendlyAuthError(updateErr.message), 'error');
+        return;
+      }
+    }
     closePw();
     addToast('Password changed', 'Use it next time you sign in.', 'success');
   };
@@ -153,8 +170,8 @@ export const AdminAccount: React.FC = () => {
                 <Button variant="secondary" size="sm" onClick={closePw}>
                   Cancel
                 </Button>
-                <Button size="sm" type="submit">
-                  Save password
+                <Button size="sm" type="submit" disabled={savingPw}>
+                  {savingPw ? 'Saving…' : 'Save password'}
                 </Button>
               </div>
             </form>

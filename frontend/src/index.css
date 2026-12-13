@@ -566,6 +566,18 @@ html.reduce-motion *::after {
 }
 
 @media print {
+  :root,
+  html.dark,
+  html.high-contrast {
+    --color-canvas: #ffffff;
+    --color-surface: #ffffff;
+    --color-surface-muted: #f4f4f4;
+    --color-ink: #000000;
+    --color-muted: #333333;
+    --color-navy-ink: #12304f;
+    --color-line: #cccccc;
+    --color-line-soft: #dddddd;
+  }
   body {
     background: white !important;
     color: black !important;
@@ -586,5 +598,7 @@ html.reduce-motion *::after {
   }
   .certificate-sheet {
     font-size: 11pt;
+    background: white !important;
+    color: black !important;
   }
 }

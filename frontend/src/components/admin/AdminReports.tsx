@@ -7,6 +7,7 @@ import { BARANGAY } from '../../config/barangay';
 import {
   PERIODS,
   REPORT_KINDS,
+  buildForecast,
   buildReport,
   downloadText,
   reportToCsv,
@@ -77,6 +78,10 @@ export const AdminReports: React.FC = () => {
     () =>
       buildReport(kind, period, { documentRequests, incidents, printRequests, courtReservations, courtSlots, residents }, { from, to, includeRecords: canList && includeRecords }),
     [kind, period, from, to, includeRecords, canList, documentRequests, incidents, printRequests, courtReservations, courtSlots, residents],
+  );
+  const forecast = useMemo(
+    () => buildForecast({ documentRequests, incidents, printRequests, courtReservations, courtSlots, residents }),
+    [documentRequests, incidents, printRequests, courtReservations, courtSlots, residents],
   );
 
   const fileBase = `${slug(report.title)}-${slug(report.periodLabel)}-${new Date().toISOString().slice(0, 10)}`;
@@ -210,6 +215,23 @@ export const AdminReports: React.FC = () => {
         </Card>
       </div>
 
+      {/* 30-day advisory forecast */}
+      <h2 className="mt-6 mb-3 text-[1.0625rem] font-semibold text-navy-ink">Next 30 days forecast (advisory)</h2>
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 lg:gap-4">
+        {forecast.map(f => (
+          <Card key={f.label} className="min-w-0">
+            <p className="text-meta font-semibold text-ink">{f.label}</p>
+            <div className="mt-2 flex items-baseline gap-2">
+              <span className="font-display text-[1.625rem] leading-none font-bold text-navy-ink tabular-nums">~{f.projected30Days}</span>
+              <span className="text-caption text-muted">est. next 30d</span>
+            </div>
+            <p className="mt-1.5 text-caption text-muted">
+              Last 30d: <b className="text-ink tabular-nums">{f.recent30Days}</b> · {f.note}
+            </p>
+          </Card>
+        ))}
+      </div>
+
       {/* Quick summaries */}
       <h2 className="mt-6 mb-3 text-[1.0625rem] font-semibold text-navy-ink">Quick summaries</h2>
       <div className="grid md:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -220,7 +242,12 @@ export const AdminReports: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  downloadText(`${slug(s.title)}-${new Date().toISOString().slice(0, 10)}.csv`, [`"${s.title}"`, '"Item","Count"', ...s.rows.map(r => `"${r.label}",${r.value}`)].join('\r\n'));
+                  const escCell = (v: string | number) => {
+                    const str = String(v);
+                    const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+                    return `"${safe.replace(/"/g, '""')}"`;
+                  };
+                  downloadText(`${slug(s.title)}-${new Date().toISOString().slice(0, 10)}.csv`, [escCell(s.title), '"Item","Count"', ...s.rows.map(r => `${escCell(r.label)},${r.value}`)].join('\r\n'));
                   logAudit('Exported a report', 'Records', `${s.title} as a spreadsheet. By ${currentUser.name}`);
                 }}
                 aria-label={`Download ${s.title} as a spreadsheet`}

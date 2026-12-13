@@ -342,6 +342,8 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
     html.classList.toggle('dark', resolvedTheme === 'dark');
     html.style.colorScheme = resolvedTheme;
+    const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (themeMeta) themeMeta.content = resolvedTheme === 'dark' ? '#121417' : '#12304F';
     html.classList.toggle('large-text', prefs.textSize === 'large'); // App.tsx agrees a moment later
     html.classList.toggle('small-text', prefs.textSize === 'small');
     html.classList.remove('xlarge-text');

@@ -153,13 +153,15 @@ interface BarangayContextType {
   myAccess: AccessArea[] | null;
   
   
-  createIncidentReport: (data: Partial<IncidentReport>, files?: File[]) => IncidentReport;
+  createIncidentReport: (data: Partial<IncidentReport>, files?: File[], onResult?: (saved: IncidentReport | null) => void) => IncidentReport;
   updateIncidentReportStatus: (id: string, status: IncidentStatus, note: string, assignedTo?: string) => void;
   setIncidentInternalNote: (id: string, note: string) => void;
   
   registerResident: (data: Omit<Resident, 'id' | 'residentNumber' | 'registeredDate'>) => Resident;
   /** Read the resident records again (e.g. after Accounts made a new one). */
   reloadResidents: () => void;
+  /** Re-fetch requests, public data, and residents from Supabase (e.g. pull-to-refresh). */
+  refreshData: () => void;
   updateResident: (id: string, updates: Partial<Resident>) => void;
   addService: (data: Omit<ServiceItem, 'id'>) => ServiceItem;
   updateService: (id: string, updates: Partial<ServiceItem>) => void;
@@ -170,20 +172,20 @@ interface BarangayContextType {
   updateKnowledgeItem: (id: string, updates: Partial<KnowledgeBaseItem>) => void;
   removeKnowledgeItem: (id: string) => void;
   
-  bookAppointment: (data: Omit<Appointment, 'id' | 'referenceNumber'>) => Appointment;
+  bookAppointment: (data: Omit<Appointment, 'id' | 'referenceNumber'>, onResult?: (saved: Appointment | null) => void) => Appointment;
   /** Staff (Admin → Hall visits): mark a visit done, or cancel it. */
   updateAppointmentStatus: (id: string, status: Appointment['status']) => void;
 
   // Printing
   printRequests: PrintRequest[];
-  createPrintRequest: (data: Omit<PrintRequest, 'id' | 'referenceNumber' | 'status' | 'submittedAt'>, file?: File | null) => PrintRequest;
+  createPrintRequest: (data: Omit<PrintRequest, 'id' | 'referenceNumber' | 'status' | 'submittedAt'>, file?: File | null, onResult?: (saved: PrintRequest | null) => void) => PrintRequest;
   updatePrintRequestStatus: (id: string, status: PrintStatus, notes?: string) => void;
 
   // Court reservation
   courtSlots: CourtSlot[];
   courtReservations: CourtReservation[];
   courtClosures: CourtClosure[];
-  createCourtReservation: (data: Pick<CourtReservation, 'date' | 'slotId' | 'activity'>) => CourtReservation;
+  createCourtReservation: (data: Pick<CourtReservation, 'date' | 'slotId' | 'activity'>, onResult?: (saved: CourtReservation | null) => void) => CourtReservation;
   updateCourtReservationStatus: (id: string, status: CourtReservationStatus, notes?: string) => void;
   closeCourtDate: (date: string, reason: string) => void;
   reopenCourtDate: (date: string) => void;
@@ -664,6 +666,11 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   /* ---------- Requests from Supabase (documents, reports, printing, court, hall visits) ---------- */
   const [requestsVersion, setRequestsVersion] = useState(0);
   const [publicVersion, setPublicVersion] = useState(0);
+  const refreshData = () => {
+    setRequestsVersion((v) => v + 1);
+    setPublicVersion((v) => v + 1);
+    setResidentsVersion((v) => v + 1);
+  };
   /** How many new requests are still being sent (uploads included). */
   const sendingRef = useRef(0);
   useEffect(() => {
@@ -1040,7 +1047,10 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           let requirements = newReq.requirementsSubmitted;
           if (files?.validId) {
             const path = await uploadFile(files.validId, 'requests', newReq.id);
-            requirements = requirements.map((r) => (/\bid\b/i.test(r.name) ? { ...r, submitted: true, filePath: path } : r));
+            const hasIdReq = requirements.some((r) => /\bid\b|identification/i.test(r.name));
+            requirements = hasIdReq
+              ? requirements.map((r) => (/\bid\b|identification/i.test(r.name) ? { ...r, submitted: true, filePath: path } : r))
+              : [...requirements, { name: 'Valid ID', submitted: true, verified: false, filePath: path }];
           }
           return supabase!
             .from('document_requests')
@@ -1129,7 +1139,9 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               appointmentDate: changes.appointmentDate ?? req.appointmentDate,
               // A new ID photo replaces the old one and goes back to unverified.
               requirementsSubmitted: changes.newIdFileName
-                ? req.requirementsSubmitted.map(r => (/id/i.test(r.name) ? { ...r, submitted: true, verified: false } : r))
+                ? (req.requirementsSubmitted.some(r => /\bid\b|identification/i.test(r.name))
+                    ? req.requirementsSubmitted.map(r => (/\bid\b|identification/i.test(r.name) ? { ...r, submitted: true, verified: false } : r))
+                    : [...req.requirementsSubmitted, { name: 'Valid ID', submitted: true, verified: false }])
                 : req.requirementsSubmitted,
               status: 'submitted',
               updatedAt: now,
@@ -1141,7 +1153,9 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const before = documentRequests.find(r => r.id === id);
     if (before) {
       const requirements = changes.newIdFileName
-        ? before.requirementsSubmitted.map(r => (/id/i.test(r.name) ? { ...r, submitted: true, verified: false } : r))
+        ? (before.requirementsSubmitted.some(r => /\bid\b|identification/i.test(r.name))
+            ? before.requirementsSubmitted.map(r => (/\bid\b|identification/i.test(r.name) ? { ...r, submitted: true, verified: false } : r))
+            : [...before.requirementsSubmitted, { name: 'Valid ID', submitted: true, verified: false }])
         : before.requirementsSubmitted;
       persist(
         'Your fixed request',
@@ -1149,7 +1163,9 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           let reqs = requirements;
           if (newIdFile) {
             const path = await uploadFile(newIdFile, 'requests', id);
-            reqs = reqs.map((r) => (/\bid\b/i.test(r.name) ? { ...r, submitted: true, verified: false, filePath: path } : r));
+            reqs = reqs.some((r) => /\bid\b|identification/i.test(r.name))
+              ? reqs.map((r) => (/\bid\b|identification/i.test(r.name) ? { ...r, submitted: true, verified: false, filePath: path } : r))
+              : [...reqs, { name: 'Valid ID', submitted: true, verified: false, filePath: path }];
           }
           return supabase!
             .from('document_requests')
@@ -1180,7 +1196,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     logAudit('Assigned Document Request', 'Documents', `Request ${ref} assigned to ${staffName} by ${currentUser.name}`);
   };
 
-  const createIncidentReport = (data: Partial<IncidentReport>, files?: File[]): IncidentReport => {
+  const createIncidentReport = (data: Partial<IncidentReport>, files?: File[], onResult?: (saved: IncidentReport | null) => void): IncidentReport => {
     const refNum = usingSupabase ? 'Saving…' : `INC-2026-${Math.floor(1000 + Math.random() * 9000)}`;
     const newInc: IncidentReport = {
       id: 'inc-' + Date.now(),
@@ -1224,13 +1240,14 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         },
         (r: { ref: string; attachmentPaths: string[] }) => ({ referenceNumber: r.ref, attachmentPaths: r.attachmentPaths }),
         (saved) => addToast('Report sent', `Tracking number ${saved.referenceNumber}.`, 'success'),
-      );
+      ).then((saved) => onResult?.(saved ? { ...newInc, ...saved } : null));
       return newInc;
     }
     demoSend('The report', setIncidents, newInc.id, () => {
       logAudit('Submitted Community Incident Report', 'Records', `Incident Ref ${refNum}: ${newInc.title}`);
       addToast('Report sent', `Tracking number ${refNum}.`, 'success');
-    });
+      onResult?.(newInc);
+    }, () => onResult?.(null));
     return newInc;
   };
 
@@ -1434,26 +1451,68 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const resolveDuplicateFlag = (flagId: string, resolution: 'merge' | 'keep_separate' | 'false_positive', notes: string) => {
+    const flag = duplicateFlags.find((f) => f.id === flagId);
+    const statusMap = {
+      merge: 'resolved_merged' as const,
+      keep_separate: 'resolved_kept_separate' as const,
+      false_positive: 'false_positive' as const
+    };
+    const nextStatus = statusMap[resolution];
+
     setDuplicateFlags((prev) =>
-      prev.map((f) => {
-        if (f.id === flagId) {
-          const statusMap = {
-            merge: 'resolved_merged' as const,
-            keep_separate: 'resolved_kept_separate' as const,
-            false_positive: 'false_positive' as const
-          };
-          return {
-            ...f,
-            status: statusMap[resolution],
-            reviewedBy: currentUser.name,
-            resolutionNotes: notes
-          };
-        }
-        return f;
-      })
+      prev.map((f) =>
+        f.id === flagId
+          ? { ...f, status: nextStatus, reviewedBy: currentUser.name, resolutionNotes: notes }
+          : f,
+      ),
     );
+
+    if (resolution === 'merge' && flag) {
+      const dupId = flag.sourceResidentId;
+      const keepId = flag.matchedResidentId;
+      const keep = residents.find((r) => r.id === keepId);
+      const keepName = keep ? `${keep.firstName} ${keep.lastName}` : keepId;
+      const mergeNote = `Merged into ${keep?.residentNumber ?? keepId}${notes ? `: ${notes}` : ''}`;
+
+      // Archive duplicate resident and migrate linked requests to the kept resident record.
+      setResidents((prev) => prev.map((r) => (r.id === dupId ? { ...r, status: 'archived', notes: mergeNote } : r)));
+      setDocumentRequests((prev) => prev.map((d) => (d.residentId === dupId ? { ...d, residentId: keepId, residentName: keepName } : d)));
+      setPrintRequests((prev) => prev.map((p) => (p.residentId === dupId ? { ...p, residentId: keepId, residentName: keepName } : p)));
+      setCourtReservations((prev) => prev.map((c) => (c.residentId === dupId ? { ...c, residentId: keepId, residentName: keepName } : c)));
+      setAppointments((prev) => prev.map((a) => (a.residentId === dupId ? { ...a, residentId: keepId, residentName: keepName } : a)));
+
+      if (supabase) {
+        void Promise.all([
+          supabase.from('residents').update({ status: 'archived', notes: mergeNote }).eq('id', dupId),
+          supabase.from('document_requests').update({ resident_id: keepId, resident_name: keepName }).eq('resident_id', dupId),
+          supabase.from('print_requests').update({ resident_id: keepId, resident_name: keepName }).eq('resident_id', dupId),
+          supabase.from('court_reservations').update({ resident_id: keepId, resident_name: keepName }).eq('resident_id', dupId),
+          supabase.from('appointments').update({ resident_id: keepId, resident_name: keepName }).eq('resident_id', dupId),
+        ]);
+      }
+    }
+
+    if (supabase && flag) {
+      void supabase
+        .from('duplicate_record_flags')
+        .upsert({
+          id: flag.id,
+          source_resident_id: flag.sourceResidentId,
+          matched_resident_id: flag.matchedResidentId,
+          match_score: flag.matchScore,
+          matching_fields: flag.matchingFields,
+          status: nextStatus,
+          reviewed_by: currentUser.name,
+          resolution_notes: notes,
+        });
+    }
+
     logAudit(`Resolved Duplicate Advisory (${resolution})`, 'Records', `Flag ID ${flagId}. Reviewer: ${currentUser.name}. Notes: ${notes}`);
-    addToast('Duplicate resolved', `Marked ${resolution.replace('_', ' ')}.`, 'success');
+    addToast(
+      resolution === 'merge' ? 'Duplicate merged' : 'Duplicate resolved',
+      resolution === 'merge' ? 'The duplicate record was archived and its requests moved.' : `Marked ${resolution.replace('_', ' ')}.`,
+      'success',
+    );
   };
 
   const addKnowledgeItem = (item: Omit<KnowledgeBaseItem, 'id' | 'lastUpdated'>) => {
@@ -1502,7 +1561,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     );
   };
 
-  const bookAppointment = (data: Omit<Appointment, 'id' | 'referenceNumber'>): Appointment => {
+  const bookAppointment = (data: Omit<Appointment, 'id' | 'referenceNumber'>, onResult?: (saved: Appointment | null) => void): Appointment => {
     const refNum = usingSupabase ? 'Saving…' : `APT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
     const newApt: Appointment = {
       ...data,
@@ -1518,17 +1577,19 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         () => supabase!.from('appointments').insert(toAppointmentInsert(newApt)).select('reference_number').single(),
         (r) => ({ referenceNumber: r.reference_number }),
         (saved) => addToast('Appointment booked', `${data.date}, ${data.timeSlot}. Reference ${saved.referenceNumber}.`, 'success'),
-      );
+      ).then((saved) => onResult?.(saved ? { ...newApt, ...saved } : null));
       return newApt;
     }
     logAudit('Scheduled Citizen Appointment', 'Queue', `Appointment ${refNum} on ${data.date} (${data.timeSlot})`);
     addToast('Appointment booked', `${data.date}, ${data.timeSlot}. Reference ${refNum}.`, 'success');
+    onResult?.(newApt);
     return newApt;
   };
 
   const createPrintRequest = (
     data: Omit<PrintRequest, 'id' | 'referenceNumber' | 'status' | 'submittedAt'>,
     file?: File | null,
+    onResult?: (saved: PrintRequest | null) => void,
   ): PrintRequest => {
     const refNum = usingSupabase ? 'Saving…' : `PRT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
     const newReq: PrintRequest = {
@@ -1550,13 +1611,14 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         },
         (r) => ({ referenceNumber: r.reference_number, submittedAt: r.submitted_at, filePath: r.file_path ?? undefined }),
         (saved) => addToast('Print request sent', `Reference ${saved.referenceNumber}. We’ll tell you when it’s ready.`, 'success'),
-      );
+      ).then((saved) => onResult?.(saved ? { ...newReq, ...saved } : null));
       return newReq;
     }
     demoSend('The print request', setPrintRequests, newReq.id, () => {
       logAudit('Submitted Print Request', 'Documents', `Reference ${refNum} for ${newReq.residentName} (${newReq.pages} pages x ${newReq.copies})`);
       addToast('Print request sent', `Reference ${refNum}. We’ll tell you when it’s ready.`, 'success');
-    });
+      onResult?.(newReq);
+    }, () => onResult?.(null));
     return newReq;
   };
 
@@ -1590,7 +1652,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     addToast(`${ref}: ${labels[status]}`, 'The resident can see it now.', 'success');
   };
 
-  const createCourtReservation = (data: Pick<CourtReservation, 'date' | 'slotId' | 'activity'>): CourtReservation => {
+  const createCourtReservation = (data: Pick<CourtReservation, 'date' | 'slotId' | 'activity'>, onResult?: (saved: CourtReservation | null) => void): CourtReservation => {
     const refNum = usingSupabase ? 'Saving…' : `CRT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
     const newRes: CourtReservation = {
       ...data,
@@ -1610,14 +1672,15 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         () => supabase!.from('court_reservations').insert(toCourtInsert(newRes)).select('reference_number, submitted_at').single(),
         (r) => ({ referenceNumber: r.reference_number, submittedAt: r.submitted_at }),
         (saved) => addToast('Booking request sent', `Reference ${saved.referenceNumber}. We’ll tell you once it’s approved.`, 'success'),
-      );
+      ).then((saved) => onResult?.(saved ? { ...newRes, ...saved } : null));
       return newRes;
     }
     const slot = COURT_SLOTS.find((s) => s.id === data.slotId);
     demoSend('The court request', setCourtReservations, newRes.id, () => {
       logAudit('Submitted Court Reservation', 'Queue', `Reservation ${refNum} on ${data.date} (${slot?.label ?? data.slotId})`);
       addToast('Booking request sent', `Reference ${refNum}. We’ll tell you once it’s approved.`, 'success');
-    });
+      onResult?.(newRes);
+    }, () => onResult?.(null));
     return newRes;
   };
 
@@ -1906,6 +1969,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setIncidentInternalNote,
         registerResident,
         reloadResidents,
+        refreshData,
         resolveDuplicateFlag,
         updateResident,
         addService,

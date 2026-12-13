@@ -72,7 +72,12 @@ export async function hasIdPhoto(userId: string): Promise<boolean> {
  */
 export async function uploadIdPhoto(userId: string, file: File): Promise<void> {
   if (!supabase) return;
-  const ext = safeFileName(file.name).split('.').pop() || 'jpg';
+  if (await hasIdPhoto(userId)) return; // already saved earlier (prevents duplicate .jpg/.png files)
+  const clean = safeFileName(file.name);
+  const dot = clean.lastIndexOf('.');
+  const rawExt = dot > 0 ? clean.slice(dot + 1).toLowerCase() : '';
+  const mimeExt = file.type === 'application/pdf' ? 'pdf' : file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : file.type === 'image/heic' ? 'heic' : 'jpg';
+  const ext = /^[a-z0-9]{2,5}$/.test(rawExt) ? rawExt : mimeExt;
   const { error } = await supabase.storage
     .from('uploads')
     .upload(`${userId}/valid-id.${ext}`, file, { contentType: file.type || undefined, upsert: false });

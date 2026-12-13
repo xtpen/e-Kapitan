@@ -40,9 +40,13 @@ export interface Knowledge {
   courtSlots: string[];
   /** Upcoming dates the court is closed. */
   courtClosures: { date: string; reason: string }[];
+  /** Recent barangay announcements (urgent first). */
+  announcements: { title: string; date: string; category: string; isUrgent: boolean; content: string }[];
+  /** Active barangay officials. */
+  officials: { name: string; position: string; committee: string }[];
 }
 
-const EMPTY: Knowledge = { services: [], answers: [], courtSlots: [], courtClosures: [] };
+const EMPTY: Knowledge = { services: [], answers: [], courtSlots: [], courtClosures: [], announcements: [], officials: [] };
 
 /* ---------- Guides to the app's own features ---------- */
 
@@ -125,14 +129,14 @@ const APP_GUIDES: Guide[] = [
         ? [
             '**Pag-check ng request o report**',
             '• **May account:** buksan ang **Requests** tab. Nandoon lahat ng hiningi ninyo.',
-            '• **Walang account:** buksan ang **Track** tab at i-type ang tracking number (nagsisimula sa REQ, INC, PRT o CRT, gaya ng REQ-2026-0819).',
+            '• **Walang account:** buksan ang **Track** tab at i-type ang tracking number (nagsisimula sa REQ, INC, PRT, CRT o APT, gaya ng REQ-2026-0819).',
             '',
             'Nawala ang tracking number? Pumunta po sa barangay hall na may valid ID. Matutulungan kayo ng staff.',
           ]
         : [
             '**Checking a request or report**',
             '• **With an account:** open the **Requests** tab. Everything you asked for is there.',
-            '• **Without an account:** open the **Track** tab and type your tracking number (it starts with REQ, INC, PRT or CRT, like REQ-2026-0819).',
+            '• **Without an account:** open the **Track** tab and type your tracking number (it starts with REQ, INC, PRT, CRT or APT, like REQ-2026-0819).',
             '',
             'Lost your tracking number? Visit the barangay hall with a valid ID. Staff can look it up.',
           ]
@@ -172,6 +176,7 @@ const APP_GUIDES: Guide[] = [
  */
 const CACHE_MS = 60_000;
 let cache: { at: number; data: Knowledge } | null = null;
+let inflight: Promise<Knowledge> | null = null;
 
 export const supabaseConfigured = () => Boolean(supabaseUrl() && supabaseKey());
 const supabaseUrl = () => (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
@@ -195,40 +200,67 @@ type AnswerRow = { category: string; question: string; answer: string; keywords:
 /** Today in the Philippines, as YYYY-MM-DD. */
 const todayPH = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
 const longDate = (iso: string) =>
-  new Date(`${iso}T00:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'long', day: 'numeric' });
+  new Date(`${iso}T00:00:00+08:00`).toLocaleDateString('en-US', {
+    weekday: 'short',
+    month: 'long',
+    day: 'numeric',
+    timeZone: 'Asia/Manila',
+  });
 
 export async function loadKnowledge(): Promise<Knowledge> {
   if (!supabaseConfigured()) return EMPTY;
   if (cache && Date.now() - cache.at < CACHE_MS) return cache.data;
-  try {
-    const [services, answers, slots, closures] = await Promise.all([
-      readTable<ServiceRow>('services', 'select=id,title,category,description,fee,is_free_for_eligible,eligible_criteria,processing_time,requirements&order=title'),
-      readTable<AnswerRow>('knowledge_base', 'select=category,question,answer,keywords&order=category'),
-      readTable<{ label: string }>('court_slots', 'select=label&order=sort_order'),
-      readTable<{ date: string; reason: string }>('court_closures', `select=date,reason&date=gte.${todayPH()}&order=date&limit=10`),
-    ]);
-    const data: Knowledge = {
-      services: services.map(s => ({
-        id: s.id,
-        title: s.title,
-        category: s.category,
-        description: s.description,
-        fee: Number(s.fee),
-        isFreeForEligible: s.is_free_for_eligible,
-        eligibleCriteria: s.eligible_criteria,
-        processingTime: s.processing_time,
-        requirements: s.requirements ?? [],
-      })),
-      answers: answers.map(a => ({ ...a, keywords: a.keywords ?? [] })),
-      courtSlots: slots.map(s => s.label),
-      courtClosures: closures,
-    };
-    cache = { at: Date.now(), data };
-    return data;
-  } catch (err) {
-    console.warn('Could not load the chatbot knowledge from Supabase:', err instanceof Error ? err.message : err);
-    return cache?.data ?? EMPTY; // last good copy if we have one
-  }
+  if (inflight) return inflight;
+  inflight = (async () => {
+    try {
+      const [services, answers, slots, closures, announcements, officials] = await Promise.all([
+        readTable<ServiceRow>('services', 'select=id,title,category,description,fee,is_free_for_eligible,eligible_criteria,processing_time,requirements&order=title'),
+        readTable<AnswerRow>('knowledge_base', 'select=category,question,answer,keywords&order=category'),
+        readTable<{ label: string }>('court_slots', 'select=label&order=sort_order'),
+        readTable<{ date: string; reason: string }>('court_closures', `select=date,reason&date=gte.${todayPH()}&order=date&limit=10`),
+        readTable<{ title: string; date: string; category: string; is_urgent: boolean; content: string }>(
+          'announcements',
+          'select=title,date,category,is_urgent,content&order=is_urgent.desc,date.desc&limit=8',
+        ).catch(() => []),
+        readTable<{ name: string; position: string; committee: string }>(
+          'officials',
+          'select=name,position,committee&status=eq.Active%20(Incumbent)&order=name&limit=20',
+        ).catch(() => []),
+      ]);
+      const data: Knowledge = {
+        services: services.map(s => ({
+          id: s.id,
+          title: s.title,
+          category: s.category,
+          description: s.description,
+          fee: Number(s.fee),
+          isFreeForEligible: s.is_free_for_eligible,
+          eligibleCriteria: s.eligible_criteria,
+          processingTime: s.processing_time,
+          requirements: s.requirements ?? [],
+        })),
+        answers: answers.map(a => ({ ...a, keywords: a.keywords ?? [] })),
+        courtSlots: slots.map(s => s.label),
+        courtClosures: closures,
+        announcements: announcements.map(a => ({
+          title: a.title,
+          date: a.date,
+          category: a.category,
+          isUrgent: Boolean(a.is_urgent),
+          content: a.content.slice(0, 280),
+        })),
+        officials,
+      };
+      cache = { at: Date.now(), data };
+      return data;
+    } catch (err) {
+      console.warn('Could not load the chatbot knowledge from Supabase:', err instanceof Error ? err.message : err);
+      return cache?.data ?? EMPTY; // last good copy if we have one
+    } finally {
+      inflight = null;
+    }
+  })();
+  return inflight;
 }
 
 /* ---------- Text for the AI model ---------- */
@@ -252,11 +284,23 @@ export function knowledgeForPrompt(k: Knowledge): string {
     ? k.answers.map(a => `- [${a.category}] Q: ${a.question}\n  A: ${a.answer}`).join('\n')
     : '- (No answers are listed right now.)';
   const guides = APP_GUIDES.map(g => `### ${g.topic}\n${g.text(k, 'en')}`).join('\n\n');
+  const announcements = k.announcements.length
+    ? k.announcements.map(a => `- ${a.isUrgent ? '[URGENT] ' : ''}${a.title} (${a.date}, ${a.category}): ${a.content}`).join('\n')
+    : '- (No recent announcements.)';
+  const officials = k.officials.length
+    ? k.officials.map(o => `- ${o.name} — ${o.position}${o.committee ? ` (${o.committee})` : ''}`).join('\n')
+    : '- (Officials list not loaded.)';
 
   return `BARANGAY: Barangay ${BARANGAY}, ${CITY}, ${PROVINCE}.
 - Barangay hall hours: ${HOURS.en}.
 - Document pick-up at the barangay hall: ${PICKUP.en}.
 - Today's date: ${longDate(todayPH())}.
+
+CURRENT BARANGAY OFFICIALS:
+${officials}
+
+RECENT ANNOUNCEMENTS & ADVISORIES:
+${announcements}
 
 DOCUMENTS RESIDENTS CAN REQUEST IN THE e-Kapitan APP (Services → Documents, needs an account):
 ${services}
@@ -302,7 +346,7 @@ export function localAnswer(question: string, k: Knowledge): string | null {
   const q = new Set(words(question).filter(w => !STOP.has(w)));
   if (q.size === 0) return null;
   const lang = replyLanguage(question);
-  const hits = (text: string) => words(text).filter(w => !STOP.has(w) && q.has(w)).length;
+  const hits = (text: string) => new Set(words(text).filter(w => !STOP.has(w) && q.has(w))).size;
   const keywordHits = (kws: string[]) => kws.filter(kw => words(kw).some(w => kwMatch(w, q))).length;
 
   let best: { score: number; reply: string } | null = null;
@@ -347,7 +391,8 @@ const GREETINGS = new Set(['hi', 'hello', 'hey', 'kumusta', 'kamusta', 'musta', 
  */
 export function welcomeReply(question: string, k: Knowledge, firstMessage: boolean): string {
   const lang = replyLanguage(question);
-  const greeting = words(question).every(w => GREETINGS.has(w));
+  const ws = words(question);
+  const greeting = ws.length > 0 && ws.every(w => GREETINGS.has(w));
   const topics =
     lang === 'fil'
       ? ['• Mga dokumento, bayad at requirements', '• Pag-book ng court', '• Pag-report ng problema', '• Pag-track ng request', '• Oras ng barangay hall']

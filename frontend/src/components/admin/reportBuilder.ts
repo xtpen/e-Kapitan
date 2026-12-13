@@ -270,7 +270,11 @@ export const buildReport = (
 
 /* ---------- export ---------- */
 
-const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
+const esc = (v: string | number) => {
+  const s = String(v);
+  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return `"${safe.replace(/"/g, '""')}"`;
+};
 
 export const reportToCsv = (r: Report, place: string) => {
   const lines: string[] = [esc(`${r.title}, Barangay ${place}`), esc(`Period: ${r.periodLabel}`), esc(`Made: ${r.generatedAt}`), ''];
@@ -281,6 +285,50 @@ export const reportToCsv = (r: Report, place: string) => {
     t.rows.forEach(row => lines.push(row.map(esc).join(',')));
   });
   return lines.join('\r\n');
+};
+
+/* ---------- 30-day advisory demand forecast (weighted moving average) ---------- */
+
+export interface ForecastItem {
+  label: string;
+  projected30Days: number;
+  recent30Days: number;
+  trend: 'up' | 'down' | 'steady';
+  note: string;
+}
+
+const DAY_MS = 86_400_000;
+
+/**
+ * Advisory 30-day volume forecast based on weighted recent 30-day buckets
+ * (50% last 30 days, 30% prior 30 days, 20% 60–90 days ago).
+ */
+export const buildForecast = (src: ReportSources, now = Date.now()): ForecastItem[] => {
+  const project = (label: string, times: number[]): ForecastItem => {
+    const b0 = times.filter(t => t >= now - 30 * DAY_MS && t <= now).length;
+    const b1 = times.filter(t => t >= now - 60 * DAY_MS && t < now - 30 * DAY_MS).length;
+    const b2 = times.filter(t => t >= now - 90 * DAY_MS && t < now - 60 * DAY_MS).length;
+    const weighted = b1 === 0 && b2 === 0 ? b0 : Math.round(b0 * 0.5 + b1 * 0.3 + b2 * 0.2);
+    const projected30Days = Math.max(0, weighted);
+    const trend: ForecastItem['trend'] =
+      b0 > b1 * 1.15 ? 'up' : b1 > 0 && b0 < b1 * 0.85 ? 'down' : 'steady';
+    const note =
+      b0 === 0 && b1 === 0 && b2 === 0
+        ? 'Not enough recent records yet.'
+        : trend === 'up'
+          ? 'Higher than the previous 30 days.'
+          : trend === 'down'
+            ? 'Lower than the previous 30 days.'
+            : 'Steady pace compared to last month.';
+    return { label, projected30Days, recent30Days: b0, trend, note };
+  };
+
+  return [
+    project('Document requests', src.documentRequests.map(d => dateTimeValue(d.submittedAt))),
+    project('Problem reports', src.incidents.map(i => dateTimeValue(i.submittedAt))),
+    project('Print jobs', src.printRequests.map(p => dateTimeValue(p.submittedAt))),
+    project('Court bookings', src.courtReservations.map(c => dateTimeValue(c.submittedAt))),
+  ];
 };
 
 export const downloadText = (name: string, text: string, type = 'text/csv;charset=utf-8') => {

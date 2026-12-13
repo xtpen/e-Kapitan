@@ -217,15 +217,20 @@ export async function loadRequests(isStaff: boolean): Promise<Requests> {
   const db = supabase;
   const failed: string[] = [];
   const read = async <T,>(table: string, map: (r: Row) => T, orderBy = 'submitted_at'): Promise<T[]> => {
-    // The id as a tie-breaker keeps the order stable when two rows share a time.
-    const { data, error } = await db.from(table).select('*').order(orderBy, { ascending: false }).order('id').limit(1000);
-    if (error) {
-      // One table failing (or a migration not run yet) shouldn't break the rest, but the person is told.
-      console.warn(`Could not load ${table}:`, error.message);
-      failed.push(table);
-      return [];
+    // PostgREST caps responses at 1,000 rows, so read in pages (up to 5,000 rows).
+    const all: Row[] = [];
+    for (let from = 0; from < 5000; from += 1000) {
+      const { data, error } = await db.from(table).select('*').order(orderBy, { ascending: false }).order('id').range(from, from + 999);
+      if (error) {
+        console.warn(`Could not load ${table}:`, error.message);
+        failed.push(table);
+        return all.map(map);
+      }
+      const page = (data ?? []) as Row[];
+      all.push(...page);
+      if (page.length < 1000) break;
     }
-    return (data ?? []).map(map);
+    return all.map(map);
   };
 
   const [documentRequests, incidents, printRequests, courts, appointments] = await Promise.all([
@@ -239,7 +244,10 @@ export async function loadRequests(isStaff: boolean): Promise<Requests> {
     // Private staff notes on reports live in their own staff-only table (migrations/011). Staff
     // without "complaints" access get no rows back, which is right.
     const { data: notes, error } = await db.from('incident_report_notes').select('report_id, note');
-    if (!error) {
+    if (error) {
+      console.warn('Could not load incident_report_notes:', error.message);
+      failed.push('incident_report_notes');
+    } else {
       const byReport = new Map((notes ?? []).map((n: Row) => [n.report_id as string, n.note as string]));
       incidents.forEach(i => {
         const note = byReport.get(i.id);
@@ -256,8 +264,16 @@ export async function loadRequests(isStaff: boolean): Promise<Requests> {
     db.rpc('court_availability', { from_date: from, to_date: to }),
     db.rpc('appointment_availability', { from_date: from, to_date: to }),
   ]);
+  if (courtTaken.error) {
+    console.warn('Could not load court_availability:', courtTaken.error.message);
+    failed.push('court_availability');
+  }
+  if (hallTaken.error) {
+    console.warn('Could not load appointment_availability:', hallTaken.error.message);
+    failed.push('appointment_availability');
+  }
   const mine = (date: string, key: string, list: { date: string; key: string }[]) => list.some(x => x.date === date && x.key === key);
-  const myCourt = courts.map(c => ({ date: c.date, key: c.slotId }));
+  const myCourt = courts.filter(c => c.status !== 'cancelled' && c.status !== 'declined').map(c => ({ date: c.date, key: c.slotId }));
   const myHall = appointments.filter(a => a.status !== 'cancelled').map(a => ({ date: a.date, key: a.timeSlot }));
 
   const takenCourt: CourtReservation[] = ((courtTaken.data ?? []) as Row[])
@@ -337,7 +353,7 @@ export async function verifyDocument(code: string): Promise<DocumentRequest | nu
   return {
     id: `verified-${r.reference_number}`,
     referenceNumber: r.reference_number,
-    documentType: 'barangay_clearance',
+    documentType: (r.document_type || 'barangay_clearance') as DocumentRequest['documentType'],
     documentTitle: r.document_title,
     residentId: '',
     residentName: r.resident_name,

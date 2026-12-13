@@ -1,5 +1,6 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import QRCode from 'qrcode';
 import { Printer, X } from 'lucide-react';
 import { useBackToClose } from '../../lib/backStack';
 import { useBarangay } from '../../context/BarangayContext';
@@ -57,11 +58,31 @@ const Seal: React.FC<{ label: string }> = ({ label }) => (
 export const OfficialDocumentTemplate: React.FC<Props> = ({ document: doc, onClose }) => {
   const { officials, services } = useBarangay();
   const closeRef = useRef<HTMLButtonElement>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
   useBackToClose(true, onClose);
+
+  useEffect(() => {
+    let active = true;
+    if (!doc.verificationCode) return;
+    const verifyUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}/?verify=${encodeURIComponent(doc.verificationCode)}`
+        : doc.verificationCode;
+    QRCode.toDataURL(verifyUrl, { width: 112, margin: 1, errorCorrectionLevel: 'M' })
+      .then(url => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [doc.verificationCode]);
 
   const service = services.find(s => s.id === doc.documentType);
   const title = TITLES[doc.documentType] ?? 'Barangay Certification';
-  const place = `${doc.purok}, Barangay ${BARANGAY}, ${CITY}, ${PROVINCE}`;
+  const place = [doc.purok?.trim(), `Barangay ${BARANGAY}`, CITY, PROVINCE].filter(Boolean).join(', ');
   const purpose = doc.purpose || 'general purposes';
   const free = doc.isFreeDueToExemption || doc.fee === 0;
 
@@ -285,30 +306,42 @@ export const OfficialDocumentTemplate: React.FC<Props> = ({ document: doc, onClo
                 </div>
               </div>
 
-              {/* Record details */}
-              <dl className="mt-10 pt-4 border-t border-line grid grid-cols-2 sm:grid-cols-4 print:grid-cols-4 gap-x-4 gap-y-3 text-caption">
-                <div>
-                  <dt className="text-muted">Fee</dt>
-                  <dd className="font-semibold">{free ? 'Free' : formatPeso(doc.fee)}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted">O.R. no.</dt>
-                  <dd className="font-semibold">{free ? 'Not applicable' : '________________'}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted">Valid for</dt>
-                  <dd className="font-semibold">
-                    {doc.documentType === 'first_time_jobseeker' ? '1 year' : service ? `${service.validityMonths} months` : '6 months'}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-muted">Verification code</dt>
-                  <dd className="font-semibold font-mono break-all">{doc.verificationCode}</dd>
-                </div>
-              </dl>
+              {/* Record details + scannable verification QR */}
+              <div className="mt-10 pt-4 border-t border-line flex flex-col sm:flex-row print:flex-row items-start sm:items-center print:items-center gap-4">
+                <dl className="flex-1 grid grid-cols-2 sm:grid-cols-4 print:grid-cols-4 gap-x-4 gap-y-3 text-caption">
+                  <div>
+                    <dt className="text-muted">Fee</dt>
+                    <dd className="font-semibold">{free ? 'Free' : formatPeso(doc.fee)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted">O.R. no.</dt>
+                    <dd className="font-semibold">{free ? 'Not applicable' : '________________'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted">Valid for</dt>
+                    <dd className="font-semibold">
+                      {doc.documentType === 'first_time_jobseeker' ? '1 year' : service ? `${service.validityMonths} months` : '6 months'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted">Verification code</dt>
+                    <dd className="font-semibold font-mono break-all">{doc.verificationCode}</dd>
+                  </div>
+                </dl>
+                {qrDataUrl && (
+                  <div className="shrink-0 flex flex-col items-center">
+                    <img
+                      src={qrDataUrl}
+                      alt={`QR code to verify ${doc.referenceNumber}`}
+                      className="w-20 h-20 border border-line rounded-sm bg-white p-0.5"
+                    />
+                    <span className="text-[0.6875rem] text-muted mt-1">Scan to verify</span>
+                  </div>
+                )}
+              </div>
               <p className="text-caption text-muted mt-3">
-                Not valid without the official barangay seal. To check that this document is genuine, enter the verification
-                code in eKapitan under Verify a Document.
+                Not valid without the official barangay seal. Scan the QR code or enter the verification
+                code in eKapitan under Check a Document to confirm this record.
               </p>
             </div>
           </div>

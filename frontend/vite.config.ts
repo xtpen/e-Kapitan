@@ -11,7 +11,7 @@ import {defineConfig, loadEnv, type Plugin} from 'vite';
  * welcome page's legal sheet uses, and small helpers App.tsx imports directly) must stay out of these groups, or their whole group would load
  * at startup too. Guests use the resident app, so guest pages share the resident chunk.
  */
-const STARTUP_FILES = /components\/(resident\/residentNav|resident\/useResidentActivity|resident\/kit|resident\/GuidedTour|resident\/AccountNotReady|resident\/hallVisits|admin\/accountsStore|admin\/adminNav|admin\/adminNotices|public\/publicNav|guest\/access)\./;
+const STARTUP_FILES = /components\/(layout\/residentNav|resident\/useResidentActivity|resident\/kit|resident\/GuidedTour|resident\/AccountNotReady|resident\/hallVisits|admin\/accountsStore|admin\/adminNav|admin\/adminNotices|public\/publicNav|guest\/access)\./;
 const AREA_CHUNKS: [RegExp, string][] = [
   [/components\/(resident|guest)\//, 'area-resident'],
   [/components\/admin\//, 'area-admin'],

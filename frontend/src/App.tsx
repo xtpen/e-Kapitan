@@ -23,6 +23,8 @@ import { AppShell } from './components/layout/AppShell';
 import { GUEST_ALIAS, LOCKED_FOR_GUESTS } from './components/guest/access';
 import { AccountNotReady, NEEDS_VERIFIED_ACCOUNT, useAccountNotReady } from './components/resident/AccountNotReady';
 import { ToastContainer } from './components/layout/ToastContainer';
+import { ErrorBoundary } from './components/layout/ErrorBoundary';
+import { OfflineBanner } from './components/layout/OfflineBanner';
 import { PageSkeleton, skeletonFor } from './components/layout/PageSkeleton';
 import { LandingPage } from './components/auth/LandingPage';
 import { LogoMark } from './components/ui/Logo';
@@ -109,32 +111,32 @@ const SuperAdminOnly = lazyNamed(() => import('./components/admin/SuperAdminOnly
 
 
 const MainAppContent: React.FC = () => {
-  const { 
-    activeTab, 
-    setActiveTab, 
-    currentRole, 
+  const {
+    activeTab,
+    setActiveTab,
+    currentRole,
     currentUser,
     myAccess,
-    selectedDocumentForPrint, 
+    selectedDocumentForPrint,
     setSelectedDocumentForPrint,
     addToast,
-    largeTextMode 
+    refreshData,
+    largeTextMode
   } = useBarangay();
 
   const [selectedServiceForWizard, setSelectedServiceForWizard] = useState<any | null>(null);
   // Starts true: the first paint is the page's skeleton, never page → skeleton → page.
   // Each page shows its skeleton the first time it opens in this session (standing in for the
   // first data fetch). Coming back to a page shows it straight away; pull to refresh shows it again.
-  const [visited, setVisited] = useState<Set<string>>(() => new Set());
   const [refreshing, setRefreshing] = useState(false);
   const pageKey = `${currentRole}:${activeTab}`;
-  const isPageLoading = refreshing || !visited.has(pageKey);
+  const isPageLoading = refreshing;
   const reduceMotion = useReducedMotion();
   const { unreadCount: residentUnread, readyCount: residentReady } = useResidentActivity();
   const { unreadCount: adminUnread } = useAdminNotifications();
   const staff = currentRole === 'admin' || currentRole === 'superadmin';
   const accountNotReady = useAccountNotReady();
-  const { waiting: accountsWaiting } = useAccounts(currentUser.id, staff);
+  const { waiting: accountsWaiting } = useAccounts(currentUser.id, staff && canOpen('admin_accounts', myAccess));
 
   // Old guest page names (bookmarks, older links) open the page that replaced them.
   useEffect(() => {
@@ -146,21 +148,17 @@ const MainAppContent: React.FC = () => {
     document.documentElement.classList.toggle('large-text', largeTextMode);
   }, [largeTextMode]);
 
-  // New page: start at the top (instantly, so it doesn't fight the transition) and show that
-  // page's skeleton briefly, standing in for a real data fetch.
+  // New page: start at the top instantly so it doesn't fight the transition.
   useEffect(() => {
     window.scrollTo({ top: 0 });
-    if (visited.has(pageKey)) return;
-    const timer = setTimeout(() => setVisited(prev => new Set(prev).add(pageKey)), 450);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pageKey]);
 
-  // Pull to refresh (resident shell): show the page's skeleton again, then confirm.
+  // Pull to refresh (resident shell): re-fetch Supabase data, show skeleton briefly, then confirm.
   useEffect(() => {
     let t = 0;
     const onRefresh = () => {
       setRefreshing(true);
+      refreshData();
       t = window.setTimeout(() => {
         setRefreshing(false);
         addToast('Up to date', '', 'success');
@@ -184,8 +182,11 @@ const MainAppContent: React.FC = () => {
       if (tab === 'account') return <GuestAccount />;
       if (LOCKED_FOR_GUESTS.has(tab)) return <LockedView tab={tab} />;
     }
-    // Staff only open the pages their access areas cover (the database refuses the rest anyway).
-    if (tab.startsWith('admin_') && !canOpen(tab, myAccess)) return <AdminOverview />;
+    // Admin pages are only for signed-in staff, and only for the access areas their role covers.
+    if (tab.startsWith('admin_')) {
+      if (!staff) return currentRole === 'guest' ? <GuestHome /> : <ResidentDashboard />;
+      if (!canOpen(tab, myAccess)) return <AdminOverview />;
+    }
     // Residents whose account staff haven't verified yet can't send requests in their name.
     if (accountNotReady && NEEDS_VERIFIED_ACCOUNT.has(tab)) return <AccountNotReady tab={tab} />;
     switch (tab) {
@@ -202,11 +203,11 @@ const MainAppContent: React.FC = () => {
         return <HelpView />;
       case 'documents':
         return (
-          <ServicesDirectory 
+          <ServicesDirectory
             onSelectService={(service) => {
               setSelectedServiceForWizard(service);
               setActiveTab('request_wizard');
-            }} 
+            }}
           />
         );
       case 'request_wizard':
@@ -385,8 +386,8 @@ const MainAppContent: React.FC = () => {
         : m === 'instant'
           ? { duration: 0 }
           : m === 'push' || m === 'pop'
-          ? { duration: 0.38, ease: EASE_DRAWER }
-          : { duration: 0.3, ease: EASE_OUT },
+            ? { duration: 0.38, ease: EASE_DRAWER }
+            : { duration: 0.3, ease: EASE_OUT },
     }),
     exit: (m: NavMotion) =>
       reduceMotion
@@ -420,30 +421,30 @@ const MainAppContent: React.FC = () => {
         style={
           edgeX > 0
             ? {
-                transform: `translateX(${edgeX}px)`,
-                transition: edgeDragging ? 'none' : 'transform 220ms cubic-bezier(0.32, 0.72, 0, 1)',
-                boxShadow: '-16px 0 32px rgb(0 0 0 / 0.14)',
-              }
+              transform: `translateX(${edgeX}px)`,
+              transition: edgeDragging ? 'none' : 'transform 220ms cubic-bezier(0.32, 0.72, 0, 1)',
+              boxShadow: '-16px 0 32px rgb(0 0 0 / 0.14)',
+            }
             : { transition: 'transform 220ms cubic-bezier(0.32, 0.72, 0, 1)' }
         }
       >
-      <AnimatePresence mode="popLayout" initial={false} custom={stackMotion}>
-        <motion.div
-          key={`${activeTab}-${currentRole}`}
-          custom={stackMotion}
-          variants={stackVariants}
-          initial="enter"
-          animate="center"
-          exit="exit"
-          className={`relative bg-canvas min-h-[calc(100svh-120px)] lg:min-h-[calc(100svh-64px)] ${pagePad}`}
-        >
-          <LeavingInert>
-            <div key={isPageLoading ? 'skeleton' : 'loaded'} className={isPageLoading ? 'animate-fade' : 'page-enter'}>
-              <Suspense fallback={<PageSkeleton kind={skeletonFor(activeTab, currentRole)} />}>{renderCurrentView()}</Suspense>
-            </div>
-          </LeavingInert>
-        </motion.div>
-      </AnimatePresence>
+        <AnimatePresence mode="popLayout" initial={false} custom={stackMotion}>
+          <motion.div
+            key={`${activeTab}-${currentRole}`}
+            custom={stackMotion}
+            variants={stackVariants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+            className={`relative bg-canvas min-h-[calc(100svh-120px)] lg:min-h-[calc(100svh-64px)] ${pagePad}`}
+          >
+            <LeavingInert>
+              <div key={isPageLoading ? 'skeleton' : 'loaded'} className={isPageLoading ? 'animate-fade' : 'page-enter'}>
+                <Suspense fallback={<PageSkeleton kind={skeletonFor(activeTab, currentRole)} />}>{renderCurrentView()}</Suspense>
+              </div>
+            </LeavingInert>
+          </motion.div>
+        </AnimatePresence>
       </div>
       {(currentRole === 'citizen' || currentRole === 'guest') && (
         <GuidedTour page={activeTab} ready={!isPageLoading && edgeX === 0} guest={currentRole === 'guest'} />
@@ -505,7 +506,26 @@ const MainAppContent: React.FC = () => {
 
 
 const MainAppWrapper: React.FC = () => {
-  const { isAuthenticated, restoringSession } = useBarangay();
+  const { isAuthenticated, restoringSession, switchUserRole, setActiveTab } = useBarangay();
+
+  // Deep links: /?verify=CODE, /verify/CODE, /?track=REF, /track/REF, or #tab=...
+  useEffect(() => {
+    if (typeof window === 'undefined' || restoringSession) return;
+    const params = new URLSearchParams(window.location.search);
+    const path = window.location.pathname;
+    const verifyMatch = params.get('verify') || path.match(/^\/verify\/([^/?#]+)/i)?.[1];
+    const trackMatch = params.get('track') || path.match(/^\/track\/([^/?#]+)/i)?.[1];
+    if (verifyMatch) {
+      if (!isAuthenticated) switchUserRole('guest');
+      setActiveTab('qr_verify');
+      return;
+    }
+    if (trackMatch) {
+      if (!isAuthenticated) switchUserRole('guest');
+      setActiveTab('tracking');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [restoringSession]);
 
   // Opened from a staff invite link: that page handles signing up or in, then reloads the app.
   const [joinCode] = useState(joinCodeFromAddress);
@@ -554,10 +574,13 @@ const MainAppWrapper: React.FC = () => {
 
 export default function App() {
   return (
-    <BarangayProvider>
-      <PreferencesProvider>
-        <MainAppWrapper />
-      </PreferencesProvider>
-    </BarangayProvider>
+    <ErrorBoundary>
+      <OfflineBanner />
+      <BarangayProvider>
+        <PreferencesProvider>
+          <MainAppWrapper />
+        </PreferencesProvider>
+      </BarangayProvider>
+    </ErrorBoundary>
   );
 }

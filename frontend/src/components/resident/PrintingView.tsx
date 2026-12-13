@@ -119,23 +119,29 @@ export const PrintingView: React.FC = () => {
     const e = validate();
     setErrors(e);
     if (Object.keys(e).length > 0 || !file) return;
-    const created = createPrintRequest({
-      residentId: currentUser.residentId ?? '',
-      residentName: currentUser.name,
-      fileName: file.name,
-      pages: pageCount,
-      copies: copyCount,
-      paperSize,
-      color,
-      sides,
-    }, file);
-    setJustSent(created);
-    instant.reset();
-    setFile(null);
-    setPages('');
-    setAutoCounted(null);
-    setCopies('1');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    createPrintRequest(
+      {
+        residentId: currentUser.residentId ?? '',
+        residentName: currentUser.name,
+        fileName: file.name,
+        pages: pageCount,
+        copies: copyCount,
+        paperSize,
+        color,
+        sides,
+      },
+      file,
+      saved => {
+        if (!saved) return;
+        setJustSent(saved);
+        instant.reset();
+        setFile(null);
+        setPages('');
+        setAutoCounted(null);
+        setCopies('1');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      },
+    );
   };
 
   return (

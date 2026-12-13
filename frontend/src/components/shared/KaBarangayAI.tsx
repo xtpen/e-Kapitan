@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { MessageCircle, Send } from 'lucide-react';
+import { useBarangay } from '../../context/BarangayContext';
+import type { KnowledgeBaseItem, ServiceItem } from '../../types';
 import { IconCircle, Page, PageTitle, Section } from '../resident/kit';
 import { useT } from '../../i18n';
 
@@ -50,11 +52,47 @@ const KapIcon: React.FC<{ pulse?: boolean }> = ({ pulse }) => (
   </IconCircle>
 );
 
+const STOP = new Set(['the', 'a', 'an', 'of', 'for', 'to', 'and', 'or', 'is', 'do', 'i', 'my', 'how', 'what', 'can', 'ang', 'ng', 'sa', 'na', 'po', 'ba', 'mga', 'ko', 'paano', 'about']);
+const tokenize = (s: string) => (s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter(w => !STOP.has(w));
+
+/** Local fallback when /api/ai-assistant is unreachable: searches staff KB answers and services. */
+const localKbFallback = (question: string, kb: KnowledgeBaseItem[], services: ServiceItem[]): string | null => {
+  const q = new Set(tokenize(question));
+  if (q.size === 0) return null;
+  let best: { score: number; reply: string } | null = null;
+  const consider = (score: number, reply: string) => {
+    if (score > 0 && (!best || score > best.score)) best = { score, reply };
+  };
+  for (const item of kb) {
+    const kwScore = item.keywords.filter(kw => tokenize(kw).some(w => [...q].some(qw => qw === w || (w.length >= 4 && qw.includes(w))))).length * 2;
+    const qScore = new Set(tokenize(item.question).filter(w => q.has(w))).size;
+    consider(kwScore + qScore, item.answer);
+  }
+  for (const s of services) {
+    const titleScore = new Set(tokenize(s.title).filter(w => q.has(w))).size * 2;
+    const catScore = new Set(tokenize(s.category).filter(w => q.has(w))).size;
+    if (titleScore + catScore > 0) {
+      const feeLine = s.fee === 0 ? 'Free' : `₱${s.fee.toFixed(2)}${s.isFreeForEligible && s.eligibleCriteria ? ` (${s.eligibleCriteria})` : ''}`;
+      const reply = [
+        `**${s.title}**`,
+        s.description,
+        '',
+        `**Fee:** ${feeLine}`,
+        `**Processing time:** ${s.processingTime}`,
+        ...(s.requirements.length ? ['', '**Bring:**', ...s.requirements.map(r => `• ${r}`)] : []),
+      ].join('\n');
+      consider(titleScore + catScore, reply);
+    }
+  }
+  return best ? (best as { score: number; reply: string }).reply : null;
+};
+
 /**
  * Ask Kap: a simple chat for guests and residents.
- * Answers come from /api/ai-assistant, with a fixed offline reply if it can't be reached.
+ * Answers come from /api/ai-assistant, falling back to local KB/services if unreachable.
  */
 export const KaBarangayAI: React.FC = () => {
+  const { knowledgeBase, services } = useBarangay();
   const [messages, setMessages] = useState<ChatMessage[]>([
     { id: 'msg-1', sender: 'assistant', text: WELCOME, time: now(), source: 'knowledge-base' },
   ]);
@@ -90,8 +128,9 @@ export const KaBarangayAI: React.FC = () => {
       const data = await res.json();
       reply = { id: `bot-${Date.now()}`, sender: 'assistant', text: data.reply, time: now(), source: data.source };
     } catch (err) {
-      console.warn('AI assistant unreachable, using the offline answer.', err);
-      const text = (err as { slowDown?: boolean })?.slowDown ? SLOW_DOWN_REPLY : OFFLINE_REPLY;
+      console.warn('AI assistant unreachable, using local knowledge-base fallback.', err);
+      const isSlow = Boolean((err as { slowDown?: boolean })?.slowDown);
+      const text = isSlow ? SLOW_DOWN_REPLY : (localKbFallback(query, knowledgeBase, services) ?? OFFLINE_REPLY);
       reply = { id: `bot-${Date.now()}`, sender: 'assistant', text, time: now(), source: 'knowledge-base' };
     }
     setMessages(prev => [...prev, reply]);

@@ -131,7 +131,8 @@ export async function searchVerified(search: string, offset = 0): Promise<{ rows
     const ors = [verifiedSearchFilter(text)].filter(Boolean) as string[];
     // A resident number ("SA-2026-1301", "1301") lives on the resident record: find those first.
     if (/\d/.test(text)) {
-      const { data: rs } = await db().from('residents').select('id').ilike('resident_number', `%${text.replace(/[^A-Za-z0-9-]/g, '')}%`).limit(50);
+      const { data: rs, error: rsError } = await db().from('residents').select('id').ilike('resident_number', `%${text.replace(/[^A-Za-z0-9-]/g, '')}%`).limit(50);
+      if (rsError) fail(rsError.message);
       if (rs?.length) ors.push(`resident_id.in.(${rs.map(r => r.id).join(',')})`);
     }
     if (!ors.length) return { rows: [], hasMore: false };
@@ -229,20 +230,24 @@ export async function findResidentMatches(acc: PendingAccount, search = ''): Pro
   }
   if (!filters.length) return [];
 
-  const [{ data, error }, linkedRes] = await Promise.all([
-    db()
-      .from('residents')
-      .select('id, resident_number, first_name, middle_name, last_name, suffix, birth_date, address, purok, contact_number, email')
-      .eq('status', 'active')
-      .or(filters.join(','))
-      .limit(20),
-    db().from('profiles').select('resident_id').not('resident_id', 'is', null),
-  ]);
+  const { data, error } = await db()
+    .from('residents')
+    .select('id, resident_number, first_name, middle_name, last_name, suffix, birth_date, address, purok, contact_number, email')
+    .eq('status', 'active')
+    .or(filters.join(','))
+    .limit(20);
   if (error) fail(error.message);
-  const linked = new Set((linkedRes.data ?? []).map(p => p.resident_id as string));
+  const rows = (data ?? []) as ResidentRow[];
+  const ids = rows.map(r => r.id);
+  const linked = new Set<string>();
+  if (ids.length) {
+    const { data: linkedData, error: linkedError } = await db().from('profiles').select('resident_id').in('resident_id', ids);
+    if (linkedError) fail(linkedError.message);
+    for (const p of linkedData ?? []) if (p.resident_id) linked.add(p.resident_id as string);
+  }
 
   return rankMatches(
-    ((data ?? []) as ResidentRow[]).map(r => ({
+    rows.map(r => ({
       id: r.id,
       residentNumber: r.resident_number,
       name: [r.first_name, r.middle_name, r.last_name, r.suffix].filter(Boolean).join(' '),
@@ -287,21 +292,28 @@ export async function linkAccount(profileId: string, residentId: string): Promis
 
 /** Creates the resident record, then links the account to it. Returns the new resident number. */
 export async function createResidentAndLink(profileId: string, r: NewResident): Promise<string> {
+  const payload = {
+    first_name: r.firstName.trim(),
+    middle_name: r.middleName?.trim() || null,
+    last_name: r.lastName.trim(),
+    birth_date: r.birthDate,
+    gender: r.gender,
+    civil_status: r.civilStatus,
+    address: r.address.trim(),
+    purok: r.purok,
+    contact_number: r.contactNumber ? normalizeMobile(r.contactNumber) : '',
+    email: r.email?.trim() || null,
+  };
+  // Prefer atomic RPC (Section 20 of schema.sql); fall back cleanly on older databases.
+  const rpc = await db().rpc('create_resident_and_link', { p_profile_id: profileId, p_resident: payload });
+  if (!rpc.error && typeof rpc.data === 'string') return rpc.data;
+  if (rpc.error && rpc.error.code !== 'PGRST202' && !/could not find the function/i.test(rpc.error.message)) {
+    fail(rpc.error.message);
+  }
+
   const { data, error } = await db()
     .from('residents')
-    .insert({
-      first_name: r.firstName.trim(),
-      middle_name: r.middleName?.trim() || null,
-      last_name: r.lastName.trim(),
-      birth_date: r.birthDate,
-      gender: r.gender,
-      civil_status: r.civilStatus,
-      address: r.address.trim(),
-      purok: r.purok,
-      contact_number: r.contactNumber ? normalizeMobile(r.contactNumber) : '',
-      email: r.email?.trim() || null,
-      is_senior: age(r.birthDate) >= 60,
-    })
+    .insert({ ...payload, is_senior: age(r.birthDate) >= 60 })
     .select('id, resident_number')
     .single();
   if (error || !data) fail(error?.message ?? 'The resident record was not saved.');

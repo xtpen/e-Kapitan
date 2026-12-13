@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { useBarangay } from '../../context/BarangayContext';
 import { dateTimeValue } from '../ui/format';
+import { canOpen } from './adminNav';
 
 /*
  * Admin notifications: new work that is waiting for the barangay, newest first.
@@ -24,12 +25,14 @@ export interface AdminNotice {
 }
 
 export const useAdminNotifications = () => {
-  const { documentRequests, incidents, printRequests, courtReservations, readNotificationIds } = useBarangay();
+  const { documentRequests, incidents, printRequests, courtReservations, readNotificationIds, myAccess } = useBarangay();
 
   return useMemo(() => {
     const list: AdminNotice[] = [];
-    const add = (n: Omit<AdminNotice, 'sortKey' | 'unread'>) =>
+    const add = (n: Omit<AdminNotice, 'sortKey' | 'unread'>) => {
+      if (!canOpen(n.tab, myAccess)) return;
       list.push({ ...n, sortKey: dateTimeValue(n.when), unread: !readNotificationIds.includes(n.id) });
+    };
 
     documentRequests
       .filter(d => d.status === 'submitted')
@@ -54,5 +57,5 @@ export const useAdminNotifications = () => {
 
     list.sort((a, b) => b.sortKey - a.sortKey);
     return { notices: list, unreadCount: list.filter(n => n.unread).length };
-  }, [documentRequests, incidents, printRequests, courtReservations, readNotificationIds]);
+  }, [documentRequests, incidents, printRequests, courtReservations, readNotificationIds, myAccess]);
 };
