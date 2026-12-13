@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { isMobile, normalizeMobile } from '../../lib/phone';
-import { AlertTriangle, Search, UserCheck, UserPlus } from 'lucide-react';
+import { AlertTriangle, ScanSearch, Search, UserCheck, UserPlus } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
-import type { DuplicateRecordFlag, Resident, ResidentStatus } from '../../types';
+import type { DuplicateRecordFlag, Household, Resident, ResidentStatus } from '../../types';
+import { INCOME_BRACKETS, incomeIndex } from '../../lib/eligibility';
 import {
   Button,
   Card,
@@ -63,8 +64,8 @@ const plainMatch = (m: string) =>
     .replace(/^identical address/i, 'Same address')
     .replace(/^identical contact number/i, 'Same mobile number');
 
-/** How sure the duplicate check is, in words instead of a percentage. */
-const likelihood = (score: number) => (score >= 85 ? 'Very likely the same' : score >= 60 ? 'Possibly the same' : 'Probably different');
+/** How sure the duplicate check is, in words. Pairs are flagged from 85 (lib/duplicates.ts). */
+const likelihood = (score: number) => (score >= 95 ? 'Very likely the same' : 'Possibly the same');
 
 const statusPill = (r: Resident) => <StatusPill tone={STATUS[r.status].tone}>{STATUS[r.status].label}</StatusPill>;
 
@@ -100,6 +101,7 @@ export const AdminResidents: React.FC = () => {
     updateResident,
     recordResidentAccess,
     resolveDuplicateFlag,
+    scanDuplicates,
     currentUser,
     setActiveTab,
   } = useBarangay();
@@ -262,6 +264,14 @@ export const AdminResidents: React.FC = () => {
     setPanel('detail');
   };
 
+  /** Compares every record (names, birth dates, addresses) and opens the list if it found new pairs. */
+  const checkAll = () => {
+    if (scanDuplicates() > 0) {
+      setPanel('duplicates');
+      scrollToPanel();
+    }
+  };
+
   const resolve = (f: DuplicateRecordFlag, how: 'merge' | 'keep_separate' | 'false_positive') => {
     const note = (dupNotes[f.id] ?? '').trim();
     if (note.length < 5) {
@@ -289,7 +299,8 @@ export const AdminResidents: React.FC = () => {
 
   const detailView = (r: Resident) => {
     const household = households.find(h => h.id === r.householdId);
-    const members = residents.filter(x => x.householdId === r.householdId && x.id !== r.id);
+    // No household id: they live alone as far as the records know (others without one aren't family).
+    const members = r.householdId ? residents.filter(x => x.householdId === r.householdId && x.id !== r.id) : [];
     const requests = documentRequests.filter(d => d.residentId === r.id);
     return (
       <Card>
@@ -324,7 +335,7 @@ export const AdminResidents: React.FC = () => {
           <h3 className="font-semibold text-ink">Household</h3>
           <p className="text-meta text-muted">
             {household ? `${household.householdNumber} · ` : ''}
-            {r.isHouseholdHead ? 'Head of the household' : household ? `Head: ${household.headName}` : 'Member'}
+            {!household ? 'No household record' : r.isHouseholdHead ? 'Head of the household' : `Head: ${household.headName}`}
           </p>
           {members.length > 0 && (
             <ul className="mt-0.5 text-meta flex flex-wrap gap-x-4">
@@ -347,6 +358,11 @@ export const AdminResidents: React.FC = () => {
                 </li>
               ))}
             </ul>
+          )}
+          {household ? (
+            <HouseholdProfile key={household.id} household={household} />
+          ) : (
+            r.status === 'active' && <StartHousehold resident={r} />
           )}
         </section>
 
@@ -545,12 +561,19 @@ export const AdminResidents: React.FC = () => {
         These records look alike. Check them against an ID or the paper records, then choose. eKapitan never merges records on its own.
       </p>
       {pendingFlags.length === 0 ? (
-        <p className="mt-4">Nothing left to check.</p>
+        <>
+          <p className="mt-4">Nothing left to check.</p>
+          <Button variant="secondary" fullWidth className="mt-3" onClick={checkAll} icon={<ScanSearch className="w-5 h-5" aria-hidden="true" />}>
+            Check all records again
+          </Button>
+        </>
       ) : (
         pendingFlags.map(f => (
           <div key={f.id} className="mt-4 pt-4 border-t border-line-soft">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="font-semibold">Possible duplicate</p>
+              <p className="font-semibold">
+                Possible duplicate <span className="font-normal text-meta text-muted">· score {f.matchScore}%</span>
+              </p>
               <StatusPill tone="warning">{likelihood(f.matchScore)}</StatusPill>
             </div>
             {f.matchingFields.length > 0 && (
@@ -608,9 +631,14 @@ export const AdminResidents: React.FC = () => {
         title="Residents"
         description={`${activeResidents.length.toLocaleString()} active residents in ${householdTotal.toLocaleString()} households.`}
         action={
-          <Button size="sm" onClick={startAdd} icon={<UserPlus className="w-5 h-5" aria-hidden="true" />}>
-            Add resident
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" size="sm" onClick={checkAll} icon={<ScanSearch className="w-5 h-5" aria-hidden="true" />}>
+              Check for duplicates
+            </Button>
+            <Button size="sm" onClick={startAdd} icon={<UserPlus className="w-5 h-5" aria-hidden="true" />}>
+              Add resident
+            </Button>
+          </div>
         }
       />
 
@@ -789,6 +817,81 @@ export const AdminResidents: React.FC = () => {
                 )}
         </div>
       </div>
+    </div>
+  );
+};
+
+/** Income bracket and 4Ps: used by Programs to find who qualifies for assistance. */
+const HouseholdProfile: React.FC<{ household: Household }> = ({ household }) => {
+  const { updateHousehold } = useBarangay();
+  const [editing, setEditing] = useState(false);
+  // An old free-typed income stays as it is unless a bracket is picked ("old" in the list).
+  const [income, setIncome] = useState(incomeIndex(household.monthlyIncomeBracket) >= 0 || !household.monthlyIncomeBracket ? household.monthlyIncomeBracket : 'old');
+  const [fourPs, setFourPs] = useState(household.is4PsBeneficiary);
+  const known = incomeIndex(household.monthlyIncomeBracket) >= 0;
+  if (!editing)
+    return (
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-meta">
+        <span>
+          Monthly income:{' '}
+          {household.monthlyIncomeBracket ? (
+            <>
+              {household.monthlyIncomeBracket}
+              {!known && <span className="text-muted"> (old entry, pick a bracket)</span>}
+            </>
+          ) : (
+            <span className="text-muted">not recorded</span>
+          )}
+        </span>
+        <span>4Ps: {household.is4PsBeneficiary ? 'Yes' : 'No'}</span>
+        <Button variant="secondary" size="sm" onClick={() => setEditing(true)}>
+          Edit household
+        </Button>
+      </div>
+    );
+  return (
+    <div className="mt-2">
+      <Field label="Monthly household income">
+        {p => (
+          <Select {...p} value={income} onChange={e => setIncome(e.target.value)}>
+            {!known && household.monthlyIncomeBracket && <option value="old">Keep the old entry ({household.monthlyIncomeBracket})</option>}
+            <option value="">Not recorded</option>
+            {INCOME_BRACKETS.map(b => (
+              <option key={b} value={b}>
+                {b}
+              </option>
+            ))}
+          </Select>
+        )}
+      </Field>
+      <Checkbox label="4Ps beneficiary" checked={fourPs} onChange={e => setFourPs(e.target.checked)} />
+      <div className="flex gap-2 mt-2">
+        <Button variant="secondary" size="sm" onClick={() => { setIncome(known || !household.monthlyIncomeBracket ? household.monthlyIncomeBracket : 'old'); setFourPs(household.is4PsBeneficiary); setEditing(false); }}>
+          Cancel
+        </Button>
+        <Button
+          size="sm"
+          onClick={() => {
+            updateHousehold(household.id, { monthlyIncomeBracket: income === 'old' ? household.monthlyIncomeBracket : income, is4PsBeneficiary: fourPs });
+            setEditing(false);
+          }}
+        >
+          Save household
+        </Button>
+      </div>
+    </div>
+  );
+};
+
+/** No household record yet (e.g. verified from an app sign-up): Programs can't check income or 4Ps. */
+const StartHousehold: React.FC<{ resident: Resident }> = ({ resident }) => {
+  const { startHousehold } = useBarangay();
+  return (
+    <div className="mt-2 text-meta">
+      <p className="text-muted">No household record, so Programs can’t check their income or 4Ps.</p>
+      <Button variant="secondary" size="sm" className="mt-1.5" onClick={() => startHousehold(resident.id)}>
+        Start a household
+      </Button>
     </div>
   );
 };

@@ -1,22 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, CircleAlert, CircleCheck, CircleX, WifiOff, X } from 'lucide-react';
+import { Camera, CircleAlert, CircleCheck, CircleX, ShieldX, WifiOff, X } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import type { DocumentRequest } from '../../types';
 import { usingSupabase } from '../../lib/supabase';
 import { verifyDocument } from '../../lib/db/requests';
+import { checkDocument, clearLinkFromAddress, linkFromAddress } from '../../lib/docHash';
 import { useT } from '../../i18n';
 import { Button, Field, Input, formatShortDateTime } from '../ui';
 import { FormActions, IconCircle, Page, PageTitle, Section } from '../resident/kit';
 import type { IconTone } from '../resident/kit';
 
-const ISSUED: DocumentRequest['status'][] = ['approved', 'ready_for_release', 'completed'];
-
 /** Prototype only: a seeded, issued document so the demo has something to check. */
 const SAMPLE_CODE = 'VER-B4A-78921-99';
 
 type Outcome =
-  | { kind: 'valid'; doc: DocumentRequest }
-  | { kind: 'not_issued'; doc: DocumentRequest }
+  | { kind: 'checking' }
+  | { kind: 'valid'; doc: DocumentRequest; scanned: boolean }
+  | { kind: 'invalid' }
+  | { kind: 'not_issued' }
   | { kind: 'not_found'; looksLikeReference: boolean }
   | { kind: 'offline' };
 
@@ -29,14 +30,17 @@ const Row: React.FC<{ label: string; children: React.ReactNode }> = ({ label, ch
 );
 
 /**
- * Check a document (public site + resident tab `qr_verify`).
- * Checks the code printed on a document from the hall. Tracking numbers (REQ-…) are not accepted
- * here, so nobody can look up a resident's name by guessing them.
+ * Check a document (public site + resident tab `qr_verify`). See lib/docHash.ts.
+ * Opened from the QR code on a document (?verify=CODE&h=HASH), it checks straight away; the code
+ * printed under the QR can also be typed in. VALID only when the hash recomputed from the record,
+ * the stored hash and the QR's hash are the same. Tracking numbers (REQ-…) are not accepted here,
+ * so nobody can look up a resident's name by guessing them.
  */
 export const DocumentVerification: React.FC = () => {
   const { documentRequests, officials } = useBarangay();
   const t = useT();
-  const [code, setCode] = useState('');
+  const [scanned] = useState(linkFromAddress);
+  const [code, setCode] = useState(scanned?.code ?? '');
   const [error, setError] = useState<string>();
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [checked, setChecked] = useState('');
@@ -48,30 +52,18 @@ export const DocumentVerification: React.FC = () => {
     'BarcodeDetector' in window &&
     Boolean(navigator.mediaDevices?.getUserMedia);
 
-  const extractCode = (raw: string) => {
+  const extractScanned = (raw: string): { code: string; hash?: string } => {
     const trimmed = raw.trim();
     try {
       const u = new URL(trimmed);
       const q = u.searchParams.get('verify') || u.pathname.match(/^\/verify\/([^/?#]+)/i)?.[1];
-      if (q) return decodeURIComponent(q).trim();
+      const h = u.searchParams.get('h') || undefined;
+      if (q) return { code: decodeURIComponent(q).trim(), hash: h };
     } catch {
       /* plain code, not a URL */
     }
-    return trimmed;
+    return { code: trimmed };
   };
-
-  // Auto-verify if opened via QR link (/?verify=CODE or /verify/CODE).
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    const fromUrl = params.get('verify') || window.location.pathname.match(/^\/verify\/([^/?#]+)/i)?.[1];
-    if (fromUrl) {
-      const decoded = decodeURIComponent(fromUrl).trim();
-      setCode(decoded);
-      verify(decoded);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   // Camera QR scanner loop when scanning is open.
   useEffect(() => {
@@ -100,10 +92,10 @@ export const DocumentVerification: React.FC = () => {
             const found = await detector.detect(videoRef.current);
             const raw = found?.[0]?.rawValue as string | undefined;
             if (raw) {
-              const extracted = extractCode(raw);
+              const extracted = extractScanned(raw);
               setScanning(false);
-              setCode(extracted);
-              verify(extracted);
+              setCode(extracted.code);
+              verify(extracted.code, extracted.hash);
               return;
             }
           } catch {
@@ -127,8 +119,8 @@ export const DocumentVerification: React.FC = () => {
 
   const captain = officials.find(o => /captain|punong/i.test(o.position) && o.status === 'Active (Incumbent)');
 
-  const verify = (raw: string) => {
-    const clean = raw.trim().toUpperCase();
+  const verify = (raw: string, qrHash?: string) => {
+    const clean = raw.trim();
     if (!clean) {
       setError(t('Type the code from the document.'));
       setOutcome(null);
@@ -136,13 +128,33 @@ export const DocumentVerification: React.FC = () => {
     }
     setError(undefined);
     setChecked(clean);
-    const show = (doc: DocumentRequest | null | undefined) =>
-      setOutcome(doc ? { kind: ISSUED.includes(doc.status) ? 'valid' : 'not_issued', doc } : { kind: 'not_found', looksLikeReference: /^REQ-/.test(clean) });
-    const doc = documentRequests.find(d => d.verificationCode.toUpperCase() === clean);
-    // Connected: any document the barangay issued, not just ones on this device.
-    if (!doc && usingSupabase && !/^REQ-/.test(clean)) verifyDocument(raw).then(show, () => setOutcome({ kind: 'offline' }));
-    else show(doc);
+    if (/^REQ-/i.test(clean)) return setOutcome({ kind: 'not_found', looksLikeReference: true });
+    setOutcome({ kind: 'checking' });
+    const offline = () => setOutcome({ kind: 'offline' });
+    // Connected: the database checks any document the barangay issued.
+    if (usingSupabase) {
+      verifyDocument(clean, qrHash).then(
+        (v) => setOutcome(!v ? { kind: 'not_found', looksLikeReference: false } : v.result === 'valid' && v.doc ? { kind: 'valid', doc: v.doc, scanned: !!qrHash } : { kind: v.result === 'not_issued' ? 'not_issued' : 'invalid' }),
+        offline,
+      );
+      return;
+    }
+    const doc = documentRequests.find(d => d.verificationCode.toLowerCase() === clean.toLowerCase());
+    if (!doc) return setOutcome({ kind: 'not_found', looksLikeReference: false });
+    checkDocument(doc, qrHash).then(
+      (r) => setOutcome(r === 'valid' ? { kind: 'valid', doc, scanned: !!qrHash } : { kind: r }),
+      offline,
+    );
   };
+
+  // Opened from a QR code: check it once (in the demo, after the sample documents get their hash).
+  const ready = usingSupabase || documentRequests.some(d => d.documentHash);
+  useEffect(() => {
+    if (!scanned || !ready) return;
+    verify(scanned.code, scanned.hash);
+    clearLinkFromAddress();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready]);
 
   const head = (tone: IconTone, icon: React.ReactNode, title: string, text: string) => (
     <div className="flex items-center gap-3">
@@ -169,13 +181,12 @@ export const DocumentVerification: React.FC = () => {
             verify(code);
           }}
         >
-          <Field label={t('Code on the document')} error={error} help={t('It starts with VER, below the QR code.')} className="[&>label]:mt-0">
+          <Field label={t('Code on the document')} error={error} help={t('Scan the QR code with your phone camera, or type the code printed below it.')} className="[&>label]:mt-0">
             {p => (
               <Input
                 {...p}
                 autoComplete="off"
                 autoCapitalize="characters"
-                placeholder="VER-XXX-00000-00"
                 value={code}
                 onChange={e => {
                   setCode(e.target.value);
@@ -228,6 +239,7 @@ export const DocumentVerification: React.FC = () => {
       <div aria-live="polite" className="empty:hidden">
         {outcome && (
           <Section>
+            {outcome.kind === 'checking' && <p className="text-meta text-muted">{t('Checking…')}</p>}
             {outcome.kind === 'valid' && (
               <>
                 {head('green', <CircleCheck />, t('Real document'), t('Make sure these details match the paper.'))}
@@ -235,13 +247,21 @@ export const DocumentVerification: React.FC = () => {
                   <Row label={t('Document')}>{outcome.doc.documentTitle}</Row>
                   <Row label={t('Name')}>{outcome.doc.residentName}</Row>
                   {outcome.doc.purok && <Row label={t('Purok')}>{outcome.doc.purok}</Row>}
-                  {(outcome.doc.purpose || !usingSupabase) && <Row label={t('For')}>{outcome.doc.purpose || t('Not stated')}</Row>}
-                  <Row label={t('Date')}>{formatShortDateTime(outcome.doc.updatedAt)}</Row>
+                  <Row label={t('For')}>{outcome.doc.purpose || t('Not stated')}</Row>
+                  <Row label={t('Issued')}>{formatShortDateTime(outcome.doc.issuedAt ?? outcome.doc.updatedAt)}</Row>
                   {captain && <Row label={t('Signed by')}>{captain.name}</Row>}
                   <Row label={t('Code')}>{outcome.doc.verificationCode}</Row>
                 </dl>
+                {outcome.scanned && <p className="text-caption text-muted mt-2">{t('Checked with the QR code.')}</p>}
               </>
             )}
+            {outcome.kind === 'invalid' &&
+              head(
+                'red',
+                <ShieldX />,
+                t('Not valid'),
+                t("This code is on record, but the details don't match what the barangay issued, or the document was cancelled. Don't accept it, and ask at the hall."),
+              )}
             {outcome.kind === 'not_issued' &&
               head('amber', <CircleAlert />, t('Not ready yet'), t('This request is still being worked on. The paper is not valid yet.'))}
             {outcome.kind === 'offline' &&
@@ -252,7 +272,7 @@ export const DocumentVerification: React.FC = () => {
                 <CircleX />,
                 t('Not found'),
                 outcome.looksLikeReference
-                  ? t('That is a tracking number. Use the code that starts with VER.')
+                  ? t('That is a tracking number. Use the code printed below the QR code.')
                   : t("We couldn't find {code}. Check the code and try again, or ask at the hall.", { code: checked }),
               )}
           </Section>

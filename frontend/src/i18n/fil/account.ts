@@ -59,6 +59,13 @@ export default {
   'Stray animal': 'Gala na hayop',
   Flooding: 'Baha',
   'Something else': 'Iba pa',
+  Health: 'Kalusugan',
+  "Don't type phone numbers or other people's personal details here.":
+    'Huwag mag-type dito ng numero ng telepono o personal na detalye ng ibang tao.',
+  'If someone is in danger right now, call {number} first.': 'Kung may nasa panganib ngayon, tumawag muna sa {number}.',
+  'A report here is not an emergency call. Staff may not see it right away.':
+    'Hindi emergency call ang report dito. Maaaring hindi ito makita agad ng staff.',
+  'Call {number}': 'Tumawag sa {number}',
   Details: 'Mga detalye',
   'Street or landmark': 'Kalye o palatandaan',
   'Example: Near the chapel': 'Halimbawa: Malapit sa kapilya',

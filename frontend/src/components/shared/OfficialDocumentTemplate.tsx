@@ -7,12 +7,15 @@ import { useBarangay } from '../../context/BarangayContext';
 import type { DocumentRequest } from '../../types';
 import { Button, StatusPill, documentStatus, formatPeso } from '../ui';
 import { BARANGAY, CITY, PROVINCE } from '../../config/barangay';
+import { manilaDate, verifyLink } from '../../lib/docHash';
 
 /*
  * Certificate viewer + printable certificate. See DESIGN.md section 5.18.
  * Screen: a modal with a toolbar and an A4 "sheet". Print: only the sheet prints (A4).
  * Officials come from the Officials data, so the list stays current.
- * No seal, signature or QR is drawn: the barangay applies the real seal and signature.
+ * No seal or signature is drawn: the barangay applies the real seal and signature.
+ * Once issued, a QR code links to the check page with the document's code and SHA-256 hash
+ * (lib/docHash.ts, migrations/014).
  */
 
 
@@ -58,33 +61,25 @@ const Seal: React.FC<{ label: string }> = ({ label }) => (
 export const OfficialDocumentTemplate: React.FC<Props> = ({ document: doc, onClose }) => {
   const { officials, services } = useBarangay();
   const closeRef = useRef<HTMLButtonElement>(null);
-  const [qrDataUrl, setQrDataUrl] = useState<string>('');
   useBackToClose(true, onClose);
-
-  useEffect(() => {
-    let active = true;
-    if (!doc.verificationCode) return;
-    const verifyUrl =
-      typeof window !== 'undefined'
-        ? `${window.location.origin}/?verify=${encodeURIComponent(doc.verificationCode)}`
-        : doc.verificationCode;
-    QRCode.toDataURL(verifyUrl, { width: 112, margin: 1, errorCorrectionLevel: 'M' })
-      .then(url => {
-        if (active) setQrDataUrl(url);
-      })
-      .catch(() => {
-        if (active) setQrDataUrl('');
-      });
-    return () => {
-      active = false;
-    };
-  }, [doc.verificationCode]);
 
   const service = services.find(s => s.id === doc.documentType);
   const title = TITLES[doc.documentType] ?? 'Barangay Certification';
   const place = [doc.purok?.trim(), `Barangay ${BARANGAY}`, CITY, PROVINCE].filter(Boolean).join(', ');
   const purpose = doc.purpose || 'general purposes';
   const free = doc.isFreeDueToExemption || doc.fee === 0;
+
+  // The QR code: a link to the check page with the code and the hash stored at issuance.
+  const link = doc.documentHash ? verifyLink(doc) : null;
+  const [qr, setQr] = useState<string>();
+  useEffect(() => {
+    if (!link) return setQr(undefined);
+    let live = true;
+    QRCode.toDataURL(link, { errorCorrectionLevel: 'M', margin: 0, width: 240 }).then((url) => live && setQr(url), () => live && setQr(undefined));
+    return () => {
+      live = false;
+    };
+  }, [link]);
 
   const current = officials.filter(o => o.status !== 'Inactive (Former)' && o.status !== 'Suspended');
   const captain = current.find(o => /captain|punong/i.test(o.position));
@@ -295,7 +290,7 @@ export const OfficialDocumentTemplate: React.FC<Props> = ({ document: doc, onClo
               <div className="space-y-3.5 text-[0.9375rem] leading-[1.75] text-justify [&_p]:indent-8">{body}</div>
 
               <p className="text-[0.9375rem] leading-[1.75] indent-8 mt-3.5 text-justify">
-                Issued this {issuedPhrase(doc.updatedAt || doc.submittedAt)} at Barangay {BARANGAY}, {CITY}, {PROVINCE}.
+                Issued this {issuedPhrase(doc.issuedAt ? manilaDate(doc.issuedAt) : doc.updatedAt || doc.submittedAt)} at Barangay {BARANGAY}, {CITY}, {PROVINCE}.
               </p>
 
               {/* Signature (signed by hand at the hall) */}
@@ -306,43 +301,41 @@ export const OfficialDocumentTemplate: React.FC<Props> = ({ document: doc, onClo
                 </div>
               </div>
 
-              {/* Record details + scannable verification QR */}
-              <div className="mt-10 pt-4 border-t border-line flex flex-col sm:flex-row print:flex-row items-start sm:items-center print:items-center gap-4">
-                <dl className="flex-1 grid grid-cols-2 sm:grid-cols-4 print:grid-cols-4 gap-x-4 gap-y-3 text-caption">
-                  <div>
-                    <dt className="text-muted">Fee</dt>
-                    <dd className="font-semibold">{free ? 'Free' : formatPeso(doc.fee)}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted">O.R. no.</dt>
-                    <dd className="font-semibold">{free ? 'Not applicable' : '________________'}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted">Valid for</dt>
-                    <dd className="font-semibold">
-                      {doc.documentType === 'first_time_jobseeker' ? '1 year' : service ? `${service.validityMonths} months` : '6 months'}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted">Verification code</dt>
-                    <dd className="font-semibold font-mono break-all">{doc.verificationCode}</dd>
-                  </div>
-                </dl>
-                {qrDataUrl && (
-                  <div className="shrink-0 flex flex-col items-center">
-                    <img
-                      src={qrDataUrl}
-                      alt={`QR code to verify ${doc.referenceNumber}`}
-                      className="w-20 h-20 border border-line rounded-sm bg-white p-0.5"
-                    />
-                    <span className="text-[0.6875rem] text-muted mt-1">Scan to verify</span>
+              {/* Record details */}
+              <dl className="mt-10 pt-4 border-t border-line grid grid-cols-2 sm:grid-cols-4 print:grid-cols-4 gap-x-4 gap-y-3 text-caption">
+                <div>
+                  <dt className="text-muted">Fee</dt>
+                  <dd className="font-semibold">{free ? 'Free' : formatPeso(doc.fee)}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted">O.R. no.</dt>
+                  <dd className="font-semibold">{free ? 'Not applicable' : '________________'}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted">Valid for</dt>
+                  <dd className="font-semibold">
+                    {doc.documentType === 'first_time_jobseeker' ? '1 year' : service ? `${service.validityMonths} months` : '6 months'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted">Verification code</dt>
+                  <dd className="font-semibold font-mono break-all">{doc.verificationCode}</dd>
+                </div>
+              </dl>
+              <div className="mt-4 flex items-start gap-4">
+                {qr ? (
+                  <img src={qr} alt="QR code to check this document" className="w-[96px] h-[96px] shrink-0 [image-rendering:pixelated]" />
+                ) : (
+                  <div className="w-[96px] h-[96px] shrink-0 border border-dashed border-field-line grid place-items-center text-center text-[0.625rem] leading-tight text-muted p-1.5">
+                    QR code once approved
                   </div>
                 )}
+                <p className="text-caption text-muted">
+                  Not valid without the official barangay seal and signature. To check that this document is genuine, scan the
+                  QR code with a phone camera, or enter the verification code in eKapitan under Check a document
+                  {typeof window !== 'undefined' ? ` (${window.location.host})` : ''}.
+                </p>
               </div>
-              <p className="text-caption text-muted mt-3">
-                Not valid without the official barangay seal. Scan the QR code or enter the verification
-                code in eKapitan under Check a Document to confirm this record.
-              </p>
             </div>
           </div>
         </article>

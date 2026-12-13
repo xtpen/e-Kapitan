@@ -6,10 +6,13 @@
  * areas cover. Reference numbers (REQ-, INC-, PRT-, CRT-, APT-) come from the database.
  */
 import { supabase } from '../supabase';
+import type { CheckResult } from '../docHash';
+import { DEFAULT_ROLE_MAP, FULL_CASELOAD, type RoleMap } from '../assignment';
 import type {
   Appointment,
   CourtReservation,
   DocumentRequest,
+  IncidentCategory,
   IncidentReport,
   PrintRequest,
 } from '../../types';
@@ -48,8 +51,15 @@ export const fromDocument = (r: Row): DocumentRequest => ({
   staffNotes: opt(r.staff_notes),
   residentNote: opt(r.resident_note),
   verificationCode: r.verification_code,
+  issuedAt: opt(r.issued_at),
+  documentHash: opt(r.document_hash),
   rejectionReason: opt(r.rejection_reason),
   requirementsSubmitted: Array.isArray(r.requirements_submitted) ? r.requirements_submitted : [],
+  isSenior: !!r.is_senior,
+  isPwd: !!r.is_pwd,
+  isPregnant: !!r.is_pregnant,
+  urgentReason: opt(r.urgent_reason),
+  emergency: r.emergency ?? 'none',
 });
 
 /** What a resident sends. Fee, title, status and the QR code are set by the database. */
@@ -70,6 +80,8 @@ export const toDocumentInsert = (d: DocumentRequest) =>
     appointment_date: d.appointmentDate || undefined,
     appointment_time: d.appointmentTime,
     requirements_submitted: d.requirementsSubmitted,
+    // Senior/PWD and the emergency state are set by the database (migrations/012).
+    urgent_reason: d.urgentReason || undefined,
   });
 
 /* ---------- Problem reports ---------- */
@@ -93,7 +105,52 @@ export const fromIncident = (r: Row): IncidentReport => ({
   resolutionSummary: opt(r.resolution_summary),
   submittedAt: r.submitted_at,
   attachmentPaths: Array.isArray(r.attachment_paths) ? r.attachment_paths : [],
+  // Screening (migrations/015). Before it runs, these columns are missing and stay undefined.
+  urgency: opt(r.urgency),
+  ruleUrgency: opt(r.rule_urgency),
+  matchedKeywords: Array.isArray(r.matched_keywords) ? r.matched_keywords : undefined,
+  aiCategory: opt(r.ai_category),
+  aiUrgency: opt(r.ai_urgency),
+  relatedReportId: opt(r.related_report_id),
+  // Task assignment (migrations/016).
+  assignedOfficialId: opt(r.assigned_official_id),
+  recommendedOfficialId: opt(r.recommended_official_id),
+  similarity: r.similarity == null ? undefined : Number(r.similarity),
+  screenedAt: opt(r.screened_at),
+  isGuest: r.reporter_profile_id === null,
 });
+
+/** What a staff browser saves after the AI and similarity checks (the database sets the final level). */
+export const toScreeningUpdate = (s: { aiCategory?: string; aiUrgency?: string; relatedReportId?: string; similarity?: number }) => ({
+  ai_category: s.aiCategory ?? null,
+  ai_urgency: s.aiUrgency ?? null,
+  related_report_id: s.relatedReportId ?? null,
+  similarity: s.similarity == null ? null : Math.round(s.similarity * 1000) / 1000,
+  screened_at: new Date().toISOString(),
+});
+
+/** The keyword lists (migrations/015). Anyone can read them. null: not available (migration not run). */
+export async function loadReportKeywords(): Promise<{ phrase: string; level: 'urgent' | 'high' }[] | null> {
+  if (!supabase) return null;
+  const { data, error } = await supabase.from('report_keywords').select('phrase, level').order('phrase');
+  if (error || !data?.length) return null;
+  return data as { phrase: string; level: 'urgent' | 'high' }[];
+}
+
+/** Who handles each kind of report, and the full caseload (migrations/016). Null before it runs, or for non-staff. */
+export async function loadReportRoles(): Promise<{ roles: RoleMap; caseload: number } | null> {
+  if (!supabase) return null;
+  const [{ data, error }, settings] = await Promise.all([
+    supabase.from('report_roles').select('category, primary_roles, related_roles'),
+    supabase.from('assignment_settings').select('full_caseload').maybeSingle(),
+  ]);
+  if (error || !data?.length) return null;
+  const map: RoleMap = { ...DEFAULT_ROLE_MAP };
+  for (const r of data as { category: IncidentCategory; primary_roles: string[]; related_roles: string[] }[]) {
+    if (r.category in map) map[r.category] = { primary: r.primary_roles ?? [], related: r.related_roles ?? [] };
+  }
+  return { roles: map, caseload: settings.data?.full_caseload ?? FULL_CASELOAD };
+}
 
 /** "2026-12-02 14:30" (the form's local time) → a timestamp the database understands. */
 export const localToIso = (value: string) => {
@@ -343,31 +400,39 @@ export async function saveReportNote(reportId: string, note: string): Promise<{ 
   return { error };
 }
 
-/** The code printed on a document: is it real? Only what's printed on it comes back. */
-export async function verifyDocument(code: string): Promise<DocumentRequest | null> {
+export type Verification = { result: CheckResult; doc?: DocumentRequest } | null;
+
+/**
+ * Is the document real? The database recomputes the SHA-256 hash from the stored record and compares
+ * it with the stored hash and, when the QR code was scanned, the hash in the link (migrations/014).
+ * Only what's printed on the document comes back, and only for a valid one. null: no such code.
+ */
+export async function verifyDocument(code: string, qrHash?: string): Promise<Verification> {
   if (!supabase) return null;
-  const { data, error } = await supabase.rpc('verify_document', { code: code.trim().toLowerCase() });
+  const { data, error } = await supabase.rpc('verify_document', { code: code.trim().toLowerCase(), qr_hash: qrHash ?? null });
   if (error) throw new Error(error.message);
   const r = (data as Row[] | null)?.[0];
   if (!r) return null;
-  return {
+  if (r.result !== 'valid') return { result: r.result };
+  const doc: DocumentRequest = {
     id: `verified-${r.reference_number}`,
     referenceNumber: r.reference_number,
     documentType: (r.document_type || 'barangay_clearance') as DocumentRequest['documentType'],
     documentTitle: r.document_title,
     residentId: '',
     residentName: r.resident_name,
-    purok: '',
+    purok: r.purok ?? '',
     contactNumber: '',
-    purpose: '',
-    status: r.status,
-    submittedAt: r.completed_at ?? '',
-    updatedAt: r.completed_at ?? '',
-    completedAt: r.completed_at ?? undefined,
+    purpose: r.purpose ?? '',
+    status: 'approved',
+    submittedAt: r.issued_at,
+    updatedAt: r.issued_at,
+    issuedAt: r.issued_at,
     fee: 0,
     isFreeDueToExemption: false,
     processingMethod: 'pickup',
     verificationCode: code.trim().toLowerCase(),
     requirementsSubmitted: [],
   };
+  return { result: 'valid', doc };
 }

@@ -1,8 +1,14 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { normalizeMobile } from '../lib/phone';
 import { loadPublicData, toService, toOfficial, toAnnouncement, toKnowledge, friendlyDbError } from '../lib/db/publicData';
-import { loadResidents, toResident } from '../lib/db/residents';
-import { loadRequests, saveReportNote, toAppointmentInsert, toCourtInsert, toDocumentInsert, toPrintInsert, toReportRpc } from '../lib/db/requests';
+import { loadDuplicateFlags, loadResidents, toFlagInsert, toResident } from '../lib/db/residents';
+import { ISSUED, documentHash } from '../lib/docHash';
+import { findDuplicates, flaggedPairs, orderPair, pairKey, scanAll, type Match } from '../lib/duplicates';
+import { loadReportKeywords, loadReportRoles, loadRequests, saveReportNote, toAppointmentInsert, toCourtInsert, toDocumentInsert, toPrintInsert, toReportRpc, toScreeningUpdate } from '../lib/db/requests';
+import { DEFAULT_KEYWORDS, findRelated, higher, ruleUrgency, type Keyword } from '../lib/screening';
+import { DEFAULT_ROLE_MAP, FULL_CASELOAD, type Assignment, type RoleMap } from '../lib/assignment';
+import { SAMPLE_PROGRAMS, type Program } from '../lib/eligibility';
+import { loadPrograms, toProgram } from '../lib/db/programs';
 import { uploadFile, uploadIdPhoto } from '../lib/db/uploads';
 import { loadAuditLogs, writeAudit } from '../lib/db/audit';
 import { createInvite, loadMyAccess, loadPersonnel, toPersonnel, type StaffInvite } from '../lib/db/personnel';
@@ -10,6 +16,7 @@ import type { User } from '@supabase/supabase-js';
 import { supabase, usingSupabase, friendlyAuthError, setRememberMe, openedFromResetLink, hasSavedSession } from '../lib/supabase';
 import { savedTextSizeIsLarge } from './preferencesStorage';
 import { devTrouble } from '../lib/devTools';
+import { DEFAULT_WEIGHTS, type Weights } from '../lib/priority';
 import { 
   UserRole, 
   UserProfile, 
@@ -39,7 +46,6 @@ import {
   INITIAL_SERVICES, 
   INITIAL_RESIDENTS, 
   INITIAL_HOUSEHOLDS, 
-  INITIAL_DUPLICATE_FLAGS, 
   INITIAL_DOCUMENT_REQUESTS, 
   INITIAL_INCIDENTS, 
   INITIAL_ANNOUNCEMENTS, 
@@ -64,6 +70,8 @@ export interface DevActions {
   situation: (kind: DevSituation) => void;
   /** Hundreds of requests, reports and residents, to see whether long lists stay fast and tidy. */
   fillBusy: () => void;
+  /** Fourteen months of finished work, for the Trends page. */
+  fillHistory: () => void;
   /** Long names, emoji and missing details, to find text that overflows. */
   addWorstCase: () => void;
   /** Everything back to the starting sample data. */
@@ -135,6 +143,31 @@ interface BarangayContextType {
   createDocumentRequest: (data: Partial<DocumentRequest>, files?: { validId?: File | null }, onResult?: (saved: DocumentRequest | null) => void) => DocumentRequest;
   updateDocumentRequestStatus: (id: string, status: RequestStatus, staffNotes?: string, rejectionReason?: string) => void;
   assignDocumentRequest: (id: string, staffName: string) => void;
+  /** Staff: confirm or decline an emergency, or mark a pregnant resident (lib/priority.ts). */
+  setRequestPriority: (id: string, changes: { emergency?: DocumentRequest['emergency']; isPregnant?: boolean }) => void;
+  /** How much each priority reason counts (Table 3.8). */
+  priorityWeights: Weights;
+  /** Staff with "management" access: change the weights. */
+  savePriorityWeights: (weights: Weights) => void;
+  /** Words that make a report urgent or high (migrations/015). Everyone reads; management edits. */
+  reportKeywords: Keyword[];
+  saveReportKeywords: (keywords: Keyword[]) => void;
+  /** Who handles each kind of report (migrations/016, Table 3.9). Staff read; management edits. */
+  reportRoles: RoleMap;
+  /** Open reports counted as a full caseload (C in the load score). */
+  fullCaseload: number;
+  saveReportRoles: (roles: RoleMap, caseload: number) => void;
+  /** Barangay programs and their eligibility rules (migrations/017). Staff with resident access. */
+  programs: Program[];
+  addProgram: (data: Omit<Program, 'id'>) => Program;
+  updateProgram: (id: string, updates: Partial<Program>) => void;
+  removeProgram: (id: string) => void;
+  /** An eligibility list was exported (recorded in the audit log). */
+  noteProgramExport: (program: Program, households: number) => void;
+  /** Household profile fields used for eligibility (income bracket, 4Ps). */
+  updateHousehold: (id: string, updates: { monthlyIncomeBracket?: string; is4PsBeneficiary?: boolean }) => void;
+  /** A resident with no household record (e.g. verified from a sign-up): make one with them as head. */
+  startHousehold: (residentId: string) => void;
   /** Resident fixes a request that staff returned, and sends it again for checking. */
   resubmitDocumentRequest: (id: string, changes: { purpose?: string; contactNumber?: string; appointmentDate?: string; newIdFileName?: string; note?: string }, newIdFile?: File | null) => void;
   /** Active staff who have access to one area (e.g. only staff who handle documents). */
@@ -154,7 +187,7 @@ interface BarangayContextType {
   
   
   createIncidentReport: (data: Partial<IncidentReport>, files?: File[], onResult?: (saved: IncidentReport | null) => void) => IncidentReport;
-  updateIncidentReportStatus: (id: string, status: IncidentStatus, note: string, assignedTo?: string) => void;
+  updateIncidentReportStatus: (id: string, status: IncidentStatus, note: string, assignedTo?: string, assignment?: Assignment) => void;
   setIncidentInternalNote: (id: string, note: string) => void;
   
   registerResident: (data: Omit<Resident, 'id' | 'residentNumber' | 'registeredDate'>) => Resident;
@@ -167,6 +200,8 @@ interface BarangayContextType {
   updateService: (id: string, updates: Partial<ServiceItem>) => void;
   recordResidentAccess: (id: string) => void;
   resolveDuplicateFlag: (flagId: string, resolution: 'merge' | 'keep_separate' | 'false_positive', notes: string) => void;
+  /** Staff: compare every resident record and flag pairs that may be the same person. Returns how many new. */
+  scanDuplicates: () => number;
   
   addKnowledgeItem: (item: Omit<KnowledgeBaseItem, 'id' | 'lastUpdated'>) => void;
   updateKnowledgeItem: (id: string, updates: Partial<KnowledgeBaseItem>) => void;
@@ -297,6 +332,17 @@ const SAMPLE_APPOINTMENTS: Appointment[] = [
   },
 ];
 
+/** A flag for review: `source` is archived if staff merge, `kept` stays. */
+const flagFor = (source: Resident, kept: Resident, match: Match, id: string): DuplicateRecordFlag => ({
+  id,
+  sourceResidentId: source.id,
+  matchedResidentId: kept.id,
+  matchScore: Math.round(match.score * 100),
+  matchingFields: match.fields,
+  status: 'pending_review',
+  detectedDate: new Date().toISOString(),
+});
+
 export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isAuthenticated, setIsAuthenticatedState] = useState<boolean>(false);
   const [currentRole, setCurrentRole] = useState<UserRole>('citizen');
@@ -316,11 +362,48 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [residents, setResidents] = useState<Resident[]>(usingSupabase ? [] : INITIAL_RESIDENTS);
   const [households, setHouseholds] = useState<Household[]>(usingSupabase ? [] : INITIAL_HOUSEHOLDS);
   // Duplicate warnings have no table yet: connected, they are found when a resident is added and kept for this visit.
-  const [duplicateFlags, setDuplicateFlags] = useState<DuplicateRecordFlag[]>(usingSupabase ? [] : INITIAL_DUPLICATE_FLAGS);
+  // Demo: the sample records are checked the same way as real ones.
+  const [duplicateFlags, setDuplicateFlags] = useState<DuplicateRecordFlag[]>(() =>
+    usingSupabase ? [] : scanAll(INITIAL_RESIDENTS).map(({ a, b, match }) => flagFor(...orderPair(a, b), match, 'demo-dup-' + a.id + b.id)),
+  );
   const [officials, setOfficials] = useState<Official[]>(usingSupabase ? [] : INITIAL_OFFICIALS);
   const [documentRequests, setDocumentRequests] = useState<DocumentRequest[]>(() => (usingSupabase ? [] : sample(INITIAL_DOCUMENT_REQUESTS)));
+  // Demo: sample documents that are already approved get their hash, issued the day they were last updated.
+  useEffect(() => {
+    if (usingSupabase) return;
+    let cancelled = false;
+    Promise.all(
+      documentRequests
+        .filter((d) => ISSUED.includes(d.status) && !d.documentHash)
+        .map(async (d) => {
+          const day = /^\d{4}-\d{2}-\d{2}/.test(d.updatedAt) ? d.updatedAt.slice(0, 10) : null;
+          const parsed = new Date(d.updatedAt);
+          const issuedAt = day ? `${day}T09:00:00+08:00` : Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
+          return { id: d.id, issuedAt, hash: await documentHash(d, issuedAt) };
+        }),
+    ).then((done) => {
+      if (cancelled || !done.length) return;
+      setDocumentRequests((prev) => prev.map((r) => {
+        const x = done.find((h) => h.id === r.id);
+        return x ? { ...r, issuedAt: x.issuedAt, documentHash: x.hash } : r;
+      }));
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [incidents, setIncidents] = useState<IncidentReport[]>(() => (usingSupabase ? [] : sample(INITIAL_INCIDENTS)));
   const [appointments, setAppointments] = useState<Appointment[]>(() => (usingSupabase ? [] : sample(SAMPLE_APPOINTMENTS)));
+  const [priorityWeights, setPriorityWeights] = useState<Weights>(DEFAULT_WEIGHTS);
+  const [reportKeywords, setReportKeywords] = useState<Keyword[]>(DEFAULT_KEYWORDS);
+  const [reportRoles, setReportRoles] = useState<RoleMap>(DEFAULT_ROLE_MAP);
+  const [fullCaseload, setFullCaseload] = useState(FULL_CASELOAD);
+  const [programs, setPrograms] = useState<Program[]>(() =>
+    usingSupabase ? [] : SAMPLE_PROGRAMS.map((p, i) => ({ ...p, id: `prog-${i + 1}` })),
+  );
+  /** Connected: true once migrations/016 has run (its table answered). Demo: always. */
+  const [assignmentReady, setAssignmentReady] = useState(!usingSupabase);
   const [printRequests, setPrintRequests] = useState<PrintRequest[]>(() => (usingSupabase ? [] : sample(INITIAL_PRINT_REQUESTS)));
   const [courtSlots, setCourtSlots] = useState<CourtSlot[]>(usingSupabase ? [] : COURT_SLOTS);
   const [courtReservations, setCourtReservations] = useState<CourtReservation[]>(() => (usingSupabase ? [] : sample(INITIAL_COURT_RESERVATIONS)));
@@ -432,6 +515,16 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               setPrintRequests((prev) => [...prev, ...d.printRequests]);
               setAnnouncements((prev) => [...prev, ...d.announcements]);
               addToast('Busy barangay', `Added ${d.residents.length} residents and ${d.documentRequests.length + d.incidents.length + d.printRequests.length} requests.`, 'info');
+            });
+          },
+          fillHistory: () => {
+            if (!demoOnly()) return;
+            void import('../data/devData').then((m) => {
+              const d = m.yearOfHistory();
+              setDocumentRequests((prev) => [...prev, ...d.documentRequests]);
+              setIncidents((prev) => [...prev, ...d.incidents]);
+              setAppointments((prev) => [...prev, ...d.appointments]);
+              addToast('A year of history', `Added ${d.documentRequests.length} documents, ${d.incidents.length} reports and ${d.appointments.length} hall visits from the past 14 months.`, 'info');
             });
           },
           addWorstCase: () => {
@@ -652,6 +745,11 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (cancelled) return;
         setResidents(d.residents);
         setHouseholds(d.households);
+        if (currentRole === 'admin' || currentRole === 'superadmin') {
+          loadDuplicateFlags().then((flags) => {
+            if (!cancelled) setDuplicateFlags(flags);
+          });
+        }
       },
       () => {
         if (!cancelled) addToast('Couldn’t load resident records', 'Check your connection, then refresh.', 'error');
@@ -733,6 +831,318 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       window.removeEventListener('focus', refresh);
     };
   }, [isAuthenticated, currentRole]);
+
+  /* ---------- Report screening (migrations/015, lib/screening.ts) ---------- */
+  // The keyword lists: everyone, guests included (the report form shows hotlines for urgent words).
+  useEffect(() => {
+    if (!supabase) return;
+    let cancelled = false;
+    loadReportKeywords().then((k) => {
+      if (!cancelled && k) setReportKeywords(k);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated]);
+
+  // Who handles each kind of report: staff only (the table refuses everyone else).
+  const isStaffRole = currentRole === 'admin' || currentRole === 'superadmin';
+  useEffect(() => {
+    if (!supabase || !isAuthenticated || !isStaffRole) return;
+    let cancelled = false;
+    loadReportRoles().then((loaded) => {
+      if (cancelled || !loaded) return;
+      setReportRoles(loaded.roles);
+      setFullCaseload(loaded.caseload);
+      setAssignmentReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, isStaffRole]);
+
+  /* ---------- Eligibility programs (migrations/017, lib/eligibility.ts) ---------- */
+  useEffect(() => {
+    if (!supabase || !isAuthenticated || !isStaffRole) return;
+    let cancelled = false;
+    loadPrograms().then((loaded) => {
+      if (!cancelled && loaded) setPrograms(loaded);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, isStaffRole]);
+
+  const addProgram = (data: Omit<Program, 'id'>) => {
+    const program: Program = { ...data, id: crypto.randomUUID(), updatedAt: new Date().toISOString() };
+    setPrograms((prev) => [program, ...prev]);
+    persist('The program', () => supabase!.from('programs').insert(toProgram(program)), () =>
+      setPrograms((prev) => prev.filter((p) => p.id !== program.id)),
+    );
+    logAudit('Added Program', 'Configuration', `"${program.name}" added by ${currentUser.name}`);
+    addToast('Program added', 'The list of eligible households is ready to check.', 'success');
+    return program;
+  };
+
+  const updateProgram = (id: string, updates: Partial<Program>) => {
+    const before = programs.find((p) => p.id === id);
+    setPrograms((prev) => prev.map((p) => (p.id === id ? { ...p, ...updates, updatedAt: new Date().toISOString() } : p)));
+    persist(
+      'The program',
+      async () => {
+        const res = await supabase!.from('programs').update({ ...toProgram(updates), updated_at: new Date().toISOString() }).eq('id', id).select('id');
+        if (res.error) return res;
+        return res.data?.length ? { error: null } : { error: { message: 'permission denied for programs' } };
+      },
+      () => setPrograms((prev) => prev.map((p) => (p.id === id && before ? before : p))),
+    );
+    logAudit('Updated Program', 'Configuration', `"${updates.name ?? before?.name ?? id}" (${Object.keys(updates).join(', ')}) by ${currentUser.name}`);
+    addToast('Program saved', 'The list now uses the new rules.', 'success');
+  };
+
+  const removeProgram = (id: string) => {
+    const program = programs.find((p) => p.id === id);
+    setPrograms((prev) => prev.filter((p) => p.id !== id));
+    persist(
+      'Removing the program',
+      async () => {
+        const res = await supabase!.from('programs').delete().eq('id', id).select('id');
+        if (res.error) return res;
+        return res.data?.length ? { error: null } : { error: { message: 'permission denied for programs' } };
+      },
+      () => program && setPrograms((prev) => [program, ...prev]),
+    );
+    logAudit('Removed Program', 'Configuration', `"${program?.name ?? id}" removed by ${currentUser.name}`);
+    addToast('Program removed', program ? `“${program.name}” is gone.` : '', 'success');
+  };
+
+  const noteProgramExport = (program: Program, count: number) =>
+    logAudit('Exported Eligibility List', 'Records', `"${program.name}": ${count} household${count === 1 ? '' : 's'}. Staff: ${currentUser.name}`);
+
+  const updateHousehold = (id: string, updates: { monthlyIncomeBracket?: string; is4PsBeneficiary?: boolean }) => {
+    const before = households.find((h) => h.id === id);
+    setHouseholds((prev) => prev.map((h) => (h.id === id ? { ...h, ...updates } : h)));
+    const row: Record<string, unknown> = {};
+    if (updates.monthlyIncomeBracket !== undefined) row.monthly_income_bracket = updates.monthlyIncomeBracket;
+    if (updates.is4PsBeneficiary !== undefined) row.is_4ps_beneficiary = updates.is4PsBeneficiary;
+    persist(
+      'The household',
+      async () => {
+        const res = await supabase!.from('households').update(row).eq('id', id).select('id');
+        if (res.error) return res;
+        return res.data?.length ? { error: null } : { error: { message: 'permission denied for households' } };
+      },
+      () => setHouseholds((prev) => prev.map((h) => (h.id === id && before ? before : h))),
+    );
+    logAudit('Updated Household', 'Records', `${before?.householdNumber ?? id} (${Object.keys(updates).join(', ')}). Staff: ${currentUser.name}`);
+    addToast('Household saved', before ? `${before.householdNumber} updated.` : '', 'success');
+  };
+
+  const startHousehold = (residentId: string) => {
+    const r = residents.find((x) => x.id === residentId);
+    if (!r) return;
+    const before = { householdId: r.householdId, isHouseholdHead: r.isHouseholdHead };
+    const id = usingSupabase ? crypto.randomUUID() : `hh-${Date.now()}`;
+    const household: Household = {
+      id,
+      householdNumber: usingSupabase ? 'Saving…' : `HH-2026-${Math.floor(1000 + Math.random() * 9000)}`,
+      headName: [r.firstName, r.middleName, r.lastName, r.suffix].filter(Boolean).join(' '),
+      headResidentId: r.id,
+      purok: r.purok,
+      address: r.address,
+      memberCount: 1,
+      monthlyIncomeBracket: '',
+      is4PsBeneficiary: false,
+    };
+    setHouseholds((prev) => [...prev, household]);
+    setResidents((prev) => prev.map((x) => (x.id === residentId ? { ...x, householdId: id, isHouseholdHead: true } : x)));
+    persist(
+      'The household',
+      async () => {
+        const hh = await supabase!
+          .from('households')
+          .insert({ id, purok: r.purok, address: r.address, head_resident_id: r.id })
+          .select('household_number')
+          .single();
+        if (hh.error) return hh;
+        setHouseholds((prev) => prev.map((h) => (h.id === id ? { ...h, householdNumber: hh.data.household_number } : h)));
+        const res = await supabase!.from('residents').update({ household_id: id, is_household_head: true }).eq('id', residentId).select('id');
+        if (res.error || !res.data?.length) {
+          await supabase!.from('households').delete().eq('id', id); // don't leave an empty household behind
+          return res.error ? res : { error: { message: 'permission denied for residents' } };
+        }
+        return { error: null };
+      },
+      () => {
+        setHouseholds((prev) => prev.filter((h) => h.id !== id));
+        setResidents((prev) => prev.map((x) => (x.id === residentId ? { ...x, ...before } : x)));
+      },
+    );
+    logAudit('Started Household', 'Records', `${r.residentNumber} is now the head of a new household. Staff: ${currentUser.name}`);
+    addToast('Household started', `${r.firstName} ${r.lastName} is its head. Add the income and 4Ps below.`, 'success');
+  };
+
+  const saveReportRoles = (roles: RoleMap, caseload: number) => {
+    const before = reportRoles;
+    const beforeCaseload = fullCaseload;
+    setReportRoles(roles);
+    setFullCaseload(caseload);
+    persist(
+      'Who handles each kind of report',
+      async () => {
+        const res = await supabase!
+          .from('report_roles')
+          .upsert(
+            Object.entries(roles).map(([category, r]) => ({
+              category,
+              primary_roles: r.primary,
+              related_roles: r.related,
+              updated_at: new Date().toISOString(),
+            })),
+          )
+          .select('category');
+        if (res.error) return res;
+        if (!res.data?.length) return { error: { message: 'permission denied for report_roles' } };
+        if (caseload !== beforeCaseload) {
+          const cs = await supabase!
+            .from('assignment_settings')
+            .update({ full_caseload: caseload, updated_at: new Date().toISOString() })
+            .eq('id', true)
+            .select('id');
+          if (cs.error) return cs;
+          if (!cs.data?.length) return { error: { message: 'permission denied for assignment_settings' } };
+        }
+        return { error: null };
+      },
+      () => {
+        setReportRoles(before);
+        setFullCaseload(beforeCaseload);
+      },
+      () => {
+        const changed: string[] = (Object.keys(roles) as (keyof RoleMap)[]).filter((c) => JSON.stringify(roles[c]) !== JSON.stringify(before[c]));
+        if (caseload !== beforeCaseload) changed.push(`full caseload ${beforeCaseload} → ${caseload}`);
+        logAudit('Changed who handles reports', 'Records', changed.length ? `Changed: ${changed.join(', ')}` : 'No change');
+        addToast('Saved', 'New suggestions use these roles.', 'success');
+      },
+    );
+  };
+
+  /*
+   * Staff browsers screen new open reports a few at a time: the AI model suggests a category and
+   * level (backend/screening.ts; the text is masked there) and TF-IDF finds a similar open report.
+   * The database already set the keyword level when the report was filed, and it keeps the higher
+   * of the two. If the AI model can't be reached, only the keyword level counts.
+   */
+  const latestIncidents = useRef(incidents);
+  latestIncidents.current = incidents;
+  const screeningIds = useRef(new Set<string>());
+  const canScreen =
+    isAuthenticated && (currentRole === 'admin' || currentRole === 'superadmin') && (myAccess === null || myAccess.includes('complaints'));
+  useEffect(() => {
+    if (!canScreen) return;
+    // Demo: the keyword level the database would have set.
+    if (!supabase && incidents.some((i) => !i.ruleUrgency)) {
+      setIncidents((prev) =>
+        prev.map((i) => {
+          if (i.ruleUrgency) return i;
+          const k = ruleUrgency(i.description, reportKeywords); // the reporter's words, like the database
+          return { ...i, ruleUrgency: k.level, matchedKeywords: k.matched, urgency: higher(k.level, i.aiUrgency) };
+        }),
+      );
+      return;
+    }
+    const since = Date.now() - 30 * 86_400_000;
+    const todo = incidents
+      .filter(
+        (i) =>
+          !i.screenedAt &&
+          i.ruleUrgency && // connected: undefined until migration 015 runs
+          i.status !== 'resolved' &&
+          i.status !== 'dismissed' &&
+          i.referenceNumber !== 'Saving…' &&
+          (!supabase || new Date(i.submittedAt).getTime() >= since) &&
+          !screeningIds.current.has(i.id),
+      )
+      .slice(0, 3);
+    if (!todo.length) return;
+    todo.forEach((i) => screeningIds.current.add(i.id));
+    (async () => {
+      for (const r of todo) {
+        const ai = await fetch('/api/screen-report', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ report: { category: r.category, title: r.title, description: r.description, location: r.location } }),
+        })
+          .then((res) => (res.ok ? res.json() : null))
+          .catch(() => null);
+        const related = findRelated(r, latestIncidents.current);
+        const patch = {
+          aiCategory: ai?.available ? ai.category : undefined,
+          aiUrgency: ai?.available ? ai.urgency : undefined,
+          relatedReportId: related?.report.id,
+          similarity: related?.similarity,
+          screenedAt: new Date().toISOString(),
+        };
+        setIncidents((prev) => prev.map((i) => (i.id === r.id ? { ...i, ...patch, urgency: higher(i.ruleUrgency, patch.aiUrgency) } : i)));
+        if (supabase) {
+          const { error } = await supabase.from('incident_reports').update(toScreeningUpdate(patch)).eq('id', r.id);
+          if (error) console.warn('Screening was not saved:', error.message);
+        }
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incidents, canScreen]);
+
+  const saveReportKeywords = (keywords: Keyword[]) => {
+    const before = reportKeywords;
+    const clean = [...new Map(keywords.map((k) => [k.phrase.trim().toLowerCase(), { ...k, phrase: k.phrase.trim().toLowerCase() }])).values()].filter(
+      (k) => k.phrase.length >= 2,
+    );
+    setReportKeywords(clean);
+    const removed = before.filter((b) => !clean.some((k) => k.phrase === b.phrase)).map((b) => b.phrase);
+    persist(
+      'The urgent words',
+      async () => {
+        if (removed.length) {
+          const del = await supabase!.from('report_keywords').delete().in('phrase', removed);
+          if (del.error) return del;
+        }
+        const up = await supabase!
+          .from('report_keywords')
+          .upsert(clean.map((k) => ({ phrase: k.phrase, level: k.level, updated_at: new Date().toISOString() })))
+          .select('phrase');
+        if (up.error) return up;
+        if (!up.data?.length && clean.length) return { error: { message: 'permission denied for report_keywords' } };
+        return { error: null };
+      },
+      () => setReportKeywords(before),
+      () => {
+        const added = clean.filter((k) => !before.some((b) => b.phrase === k.phrase && b.level === k.level)).map((k) => `${k.phrase} (${k.level})`);
+        logAudit('Changed report keywords', 'Records', [added.length && `Added ${added.join(', ')}`, removed.length && `Removed ${removed.join(', ')}`].filter(Boolean).join('. ') || 'No change');
+        addToast('Words saved', 'New reports are checked with them.', 'success');
+      },
+    );
+  };
+
+  /* ---------- Priority weights (staff; migrations/012). Until it is run, the defaults apply. ---------- */
+  useEffect(() => {
+    if (!supabase || !isAuthenticated || (currentRole !== 'admin' && currentRole !== 'superadmin')) return;
+    let cancelled = false;
+    supabase
+      .from('priority_weights')
+      .select('criterion, weight')
+      .then(({ data, error }) => {
+        if (cancelled || error || !data?.length) return;
+        const w = { ...DEFAULT_WEIGHTS };
+        data.forEach((r: { criterion: string; weight: number }) => {
+          if (r.criterion in w) w[r.criterion as keyof Weights] = r.weight;
+        });
+        setPriorityWeights(w);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, currentRole, currentUser.id]);
 
   /* ---------- Audit log (staff with "reports" access can read it) ---------- */
   useEffect(() => {
@@ -1029,6 +1439,10 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       appointmentDate: data.appointmentDate,
       appointmentTime: data.appointmentTime,
       verificationCode: verCode,
+      urgentReason: data.urgentReason?.trim() || undefined,
+      emergency: data.urgentReason?.trim() ? 'requested' : 'none',
+      // Connected: the database copies these from the resident record.
+      ...(usingSupabase ? {} : demoPriorityFlags(data.residentId || currentUser.residentId || 'res-001')),
       requirementsSubmitted: data.requirementsSubmitted || [
         { name: 'Valid Government ID', submitted: true, verified: false },
         { name: 'Proof of Residency or Billing', submitted: true, verified: false }
@@ -1071,6 +1485,63 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return newReq;
   };
 
+  /** Demo mode: senior (marked, or 60 or older) and PWD from the sample resident record. */
+  const demoPriorityFlags = (residentId: string) => {
+    const r = residents.find((x) => x.id === residentId);
+    if (!r) return {};
+    const sixty = new Date();
+    sixty.setFullYear(sixty.getFullYear() - 60);
+    return { isSenior: r.isSenior || new Date(r.birthDate) <= sixty, isPwd: r.isPWD };
+  };
+
+  const setRequestPriority = (id: string, changes: { emergency?: DocumentRequest['emergency']; isPregnant?: boolean }) => {
+    const before = documentRequests.find((r) => r.id === id);
+    if (!before) return;
+    setDocumentRequests((prev) => prev.map((r) => (r.id === id ? { ...r, ...changes } : r)));
+    const what =
+      changes.emergency === 'confirmed' ? 'Confirmed emergency'
+      : changes.emergency === 'declined' ? 'Declined emergency'
+      : changes.emergency ? 'Removed emergency'
+      : changes.isPregnant ? 'Marked pregnant'
+      : 'Removed pregnant mark';
+    persist(
+      'The priority',
+      () =>
+        supabase!
+          .from('document_requests')
+          .update({
+            ...(changes.emergency !== undefined ? { emergency: changes.emergency } : {}),
+            ...(changes.isPregnant !== undefined ? { is_pregnant: changes.isPregnant } : {}),
+          })
+          .eq('id', id),
+      () => setDocumentRequests((prev) => prev.map((r) => (r.id === id ? before : r))),
+      () => logAudit(`Request priority: ${what}`, 'Documents', `Request ${before.referenceNumber}. Staff: ${currentUser.name}`),
+    );
+  };
+
+  const savePriorityWeights = (weights: Weights) => {
+    const before = priorityWeights;
+    setPriorityWeights(weights);
+    const changed = (Object.keys(weights) as (keyof Weights)[]).filter((k) => weights[k] !== before[k]);
+    if (!changed.length) return;
+    persist(
+      'The priority weights',
+      async () => {
+        for (const k of changed) {
+          const res = await supabase!.from('priority_weights').update({ weight: weights[k], updated_at: new Date().toISOString() }).eq('criterion', k).select('criterion');
+          if (res.error) return res;
+          if (!res.data?.length) return { error: { message: 'permission denied for priority_weights' } };
+        }
+        return { error: null };
+      },
+      () => setPriorityWeights(before),
+      () => {
+        logAudit('Changed priority weights', 'Documents', changed.map((k) => `${k} ${before[k]} → ${weights[k]}`).join(', '));
+        addToast('Priority weights saved', 'The Requests list uses them now.', 'success');
+      },
+    );
+  };
+
   const updateDocumentRequestStatus = (id: string, status: RequestStatus, staffNotes?: string, rejectionReason?: string) => {
     const beforeDoc = documentRequests.find((r) => r.id === id);
     const ref = beforeDoc?.referenceNumber ?? id;
@@ -1096,13 +1567,32 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             ...(rejectionReason !== undefined ? { rejection_reason: rejectionReason } : {}),
             ...(status === 'completed' ? { completed_at: new Date().toISOString() } : {}),
           })
-          .eq('id', id),
+          .eq('id', id)
+          .select('issued_at, document_hash')
+          .maybeSingle()
+          .then((res) => {
+            // The database sets the hash and issue date the first time a request is approved.
+            const row = res.data as { issued_at: string | null; document_hash: string | null } | null;
+            if (row?.document_hash) {
+              setDocumentRequests((prev) =>
+                prev.map((r) => (r.id === id ? { ...r, issuedAt: row.issued_at ?? undefined, documentHash: row.document_hash ?? undefined } : r)),
+              );
+            }
+            return res;
+          }),
       () => setDocumentRequests((prev) => prev.map((r) => (r.id === id && beforeDoc ? beforeDoc : r))),
       () => {
         logAudit(`Updated Document Status to ${statusLabels[status]}`, 'Documents', `Request ${ref}. Staff: ${currentUser.name}`);
         addToast(`${ref}: ${statusLabels[status].toLowerCase()}`, 'The resident can see it now.', 'success');
       },
     );
+    // Demo: issue it here the way the database does (hash once, on first approval).
+    if (!supabase && beforeDoc && ISSUED.includes(status) && !beforeDoc.documentHash) {
+      const issuedAt = new Date().toISOString();
+      documentHash(beforeDoc, issuedAt).then((hash) =>
+        setDocumentRequests((prev) => prev.map((r) => (r.id === id ? { ...r, issuedAt, documentHash: hash } : r))),
+      );
+    }
     setDocumentRequests((prev) =>
       prev.map((req) => {
         if (req.id === id) {
@@ -1210,6 +1700,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       reporterName: data.isAnonymous ? 'Anonymous Resident' : (data.reporterName || currentUser.name),
       reporterContact: data.isAnonymous ? '' : (data.reporterContact || currentUser.email),
       isAnonymous: !!data.isAnonymous,
+      isGuest: currentRole === 'guest',
       status: 'received',
       statusHistory: [
         {
@@ -1251,7 +1742,12 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return newInc;
   };
 
-  const updateIncidentReportStatus = (id: string, status: IncidentStatus, note: string, assignedTo?: string) => {
+  const updateIncidentReportStatus = (id: string, status: IncidentStatus, note: string, assignedTo?: string, assignment?: Assignment) => {
+    // Only once migrations/016 has run; before that the columns don't exist and the save would fail.
+    const ids =
+      assignedTo && assignment && assignmentReady
+        ? { assigned_official_id: assignment.officialId ?? null, recommended_official_id: assignment.recommendedId ?? null }
+        : {};
     const beforeInc = incidents.find((i) => i.id === id);
     if (beforeInc) {
       const entry = { status, updatedAt: new Date().toISOString(), updatedBy: currentUser.name, note };
@@ -1267,6 +1763,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               status,
               status_history: [...history, entry],
               ...(assignedTo ? { assigned_to: assignedTo } : {}),
+              ...ids,
               ...(status === 'resolved' ? { resolution_summary: note } : {}),
             })
             .eq('id', id);
@@ -1295,6 +1792,9 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             status,
             statusHistory: updatedHistory,
             assignedTo: assignedTo || inc.assignedTo,
+            ...(assignedTo && assignment
+              ? { assignedOfficialId: assignment.officialId ?? undefined, recommendedOfficialId: assignment.recommendedId ?? undefined }
+              : {}),
             resolutionSummary: status === 'resolved' ? note : inc.resolutionSummary
           };
         }
@@ -1317,8 +1817,8 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const registerResident = (data: Omit<Resident, 'id' | 'residentNumber' | 'registeredDate'>): Resident => {
     // Connected: the database gives the resident number (SA-YYYY-NNNN); it shows once saved.
     const resNum = usingSupabase ? 'Saving…' : `B4A-2026-${Math.floor(1000 + Math.random() * 9000)}`;
-    const newHousehold = usingSupabase && !households.some((h) => h.id === data.householdId);
-    if (newHousehold) data = { ...data, householdId: crypto.randomUUID(), isHouseholdHead: true };
+    const newHousehold = !households.some((h) => h.id === data.householdId);
+    if (newHousehold) data = { ...data, householdId: usingSupabase ? crypto.randomUUID() : data.householdId || `hh-${Date.now()}`, isHouseholdHead: true };
     const newResident: Resident = {
       ...data,
       id: usingSupabase ? crypto.randomUUID() : 'res-' + Date.now(),
@@ -1326,40 +1826,31 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       registeredDate: new Date().toLocaleDateString('en-CA')
     };
 
-    // Automated duplicate check simulation
-    const match = residents.find((r) => 
-      (r.lastName.toLowerCase() === data.lastName.toLowerCase() && r.birthDate === data.birthDate) ||
-      (r.contactNumber && r.contactNumber === data.contactNumber)
-    );
-
-    if (match) {
-      // List only the fields that really match, and score from them (advisory only).
-      const fields: string[] = [];
-      if (match.lastName.toLowerCase() === data.lastName.toLowerCase()) fields.push(`Same last name: ${data.lastName}`);
-      if (match.firstName.toLowerCase().split(' ')[0] === data.firstName.toLowerCase().split(' ')[0]) fields.push(`Same first name: ${data.firstName.split(' ')[0]}`);
-      if (match.birthDate === data.birthDate) fields.push(`Same birthdate: ${data.birthDate}`);
-      if (data.contactNumber && match.contactNumber === data.contactNumber) fields.push(`Same mobile number: ${data.contactNumber}`);
-      if (match.purok === data.purok) fields.push(`Same purok: ${data.purok}`);
-      const newFlag: DuplicateRecordFlag = {
-        id: 'dup-' + Date.now(),
-        sourceResidentId: newResident.id,
-        matchedResidentId: match.id,
-        matchScore: Math.min(95, 40 + fields.length * 15),
-        matchingFields: fields,
-        status: 'pending_review',
-        detectedDate: new Date().toLocaleString('en-US', { hour12: true, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
-        resolutionNotes: 'Profile matching algorithm detected potential duplicate record upon registration.'
-      };
-      setDuplicateFlags((prev) => [newFlag, ...prev]);
-      addToast(
-        'Possible duplicate record',
-        `Similar to ${match.firstName} ${match.lastName}. Flagged for review; nothing merged.`,
-        'warning'
-      );
-    }
+    // Possible duplicates (Jaro-Winkler on names, plus birth date and address). Advisory only.
+    // Connected: flagged once the record is saved (a flag points to it).
+    const found = findDuplicates(newResident, residents);
+    const flagNew = () => {
+      if (found.length) addDuplicateFlags(found.map((m) => ({ source: newResident, kept: m.other, match: m })));
+    };
+    if (!supabase) flagNew();
 
     setResidents((prev) => [newResident, ...prev]);
     if (!supabase) {
+      if (newHousehold)
+        setHouseholds((prev) => [
+          ...prev,
+          {
+            id: newResident.householdId,
+            householdNumber: `HH-2026-${Math.floor(1000 + Math.random() * 9000)}`,
+            headName: `${newResident.firstName} ${newResident.lastName}`,
+            headResidentId: newResident.id,
+            purok: newResident.purok,
+            address: newResident.address,
+            memberCount: 1,
+            monthlyIncomeBracket: '',
+            is4PsBeneficiary: false,
+          },
+        ]);
       logAudit('Registered New Resident', 'Records', `Resident ${resNum}: ${newResident.firstName} ${newResident.lastName}`);
       addToast('Resident added', `Resident number ${resNum}.`, 'success');
       return newResident;
@@ -1404,6 +1895,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setResidents((prev) => prev.map((r) => (r.id === newResident.id ? { ...r, residentNumber: number } : r)));
         logAudit('Registered New Resident', 'Records', `Resident ${number}: ${newResident.firstName} ${newResident.lastName}`);
         addToast('Resident added', `Resident number ${number}.`, 'success');
+        flagNew();
       },
       (e: { message?: string }) => {
         setResidents((prev) => prev.filter((r) => r.id !== newResident.id));
@@ -1434,8 +1926,53 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   /** Staff edit of a resident record (audit-logged). */
+  /** Saves new flags (pairs already flagged in any state are skipped). Returns how many were new. */
+  const addDuplicateFlags = (pairs: { source: Resident; kept: Resident; match: Match }[]) => {
+    const known = flaggedPairs(duplicateFlags);
+    const fresh = pairs
+      .filter((p) => !known.has(pairKey(p.source.id, p.kept.id)))
+      .map((p) => flagFor(p.source, p.kept, p.match, usingSupabase ? crypto.randomUUID() : 'dup-' + p.source.id + p.kept.id));
+    if (!fresh.length) return 0;
+    setDuplicateFlags((prev) => [...fresh, ...prev]);
+    const first = fresh[0];
+    const other = pairs.find((p) => p.kept.id === first.matchedResidentId)?.kept;
+    addToast(
+      fresh.length === 1 ? 'Possible duplicate record' : `${fresh.length} possible duplicate records`,
+      fresh.length === 1 && other
+        ? `Looks like ${other.firstName} ${other.lastName} (${other.residentNumber}). Check it in Residents; nothing was merged.`
+        : 'Check them in Residents; nothing was merged.',
+      'warning',
+    );
+    const send = () => supabase!.from('duplicate_flags').upsert(fresh.map(toFlagInsert), { onConflict: 'pair_key', ignoreDuplicates: true });
+    persist('The duplicate check', send, () => setDuplicateFlags((prev) => prev.filter((f) => !fresh.some((x) => x.id === f.id))), () =>
+      logAudit('Flagged Possible Duplicate Records', 'Records', `${fresh.length} pair(s) flagged for review`),
+    );
+    return fresh.length;
+  };
+
+  const scanDuplicates = () => {
+    const found = scanAll(residents).map(({ a, b, match }) => {
+      const [source, kept] = orderPair(a, b);
+      return { source, kept, match };
+    });
+    const added = addDuplicateFlags(found);
+    if (!added) addToast('No new possible duplicates', `Checked ${residents.length.toLocaleString()} records.`, 'success');
+    return added;
+  };
+
   const updateResident = (id: string, updates: Partial<Resident>) => {
     const r = residents.find((x) => x.id === id);
+    // Name, birth date or address changed: check the edited record again.
+    const identity: (keyof Resident)[] = ['firstName', 'middleName', 'lastName', 'suffix', 'birthDate', 'address', 'householdId'];
+    if (r && identity.some((k) => k in updates && updates[k] !== r[k])) {
+      const edited = { ...r, ...updates };
+      const found = findDuplicates(edited, residents);
+      const pairs = found.map((m) => {
+        const [source, kept] = orderPair(edited, m.other);
+        return { source, kept, match: m };
+      });
+      if (pairs.length) addDuplicateFlags(pairs);
+    }
     setResidents((prev) => prev.map((x) => (x.id === id ? { ...x, ...updates } : x)));
     persist('The resident record', () => supabase!.from('residents').update(toResident(updates)).eq('id', id), () =>
       setResidents((prev) => prev.map((x) => (x.id === id && r ? r : x))),
@@ -1466,7 +2003,6 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           : f,
       ),
     );
-
     if (resolution === 'merge' && flag) {
       const dupId = flag.sourceResidentId;
       const keepId = flag.matchedResidentId;
@@ -1492,21 +2028,11 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
     }
 
-    if (supabase && flag) {
-      void supabase
-        .from('duplicate_record_flags')
-        .upsert({
-          id: flag.id,
-          source_resident_id: flag.sourceResidentId,
-          matched_resident_id: flag.matchedResidentId,
-          match_score: flag.matchScore,
-          matching_fields: flag.matchingFields,
-          status: nextStatus,
-          reviewed_by: currentUser.name,
-          resolution_notes: notes,
-        });
-    }
-
+    persist(
+      'The decision',
+      () => supabase!.from('duplicate_flags').update({ status: nextStatus, reviewed_by: currentUser.name, resolution_notes: notes }).eq('id', flagId),
+      () => setDuplicateFlags((prev) => prev.map((f) => (f.id === flagId && flag ? flag : f))),
+    );
     logAudit(`Resolved Duplicate Advisory (${resolution})`, 'Records', `Flag ID ${flagId}. Reviewer: ${currentUser.name}. Notes: ${notes}`);
     addToast(
       resolution === 'merge' ? 'Duplicate merged' : 'Duplicate resolved',
@@ -1954,6 +2480,21 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         createDocumentRequest,
         updateDocumentRequestStatus,
         assignDocumentRequest,
+        setRequestPriority,
+        priorityWeights,
+        savePriorityWeights,
+        reportKeywords,
+        saveReportKeywords,
+        reportRoles,
+        fullCaseload,
+        saveReportRoles,
+        programs,
+        addProgram,
+        updateProgram,
+        removeProgram,
+        noteProgramExport,
+        updateHousehold,
+        startHousehold,
         resubmitDocumentRequest,
         staffFor: (area: AccessArea) => personnel.filter((p) => p.status === 'active' && p.access.includes(area)).map((p) => p.name),
         personnel,
@@ -1971,6 +2512,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         reloadResidents,
         refreshData,
         resolveDuplicateFlag,
+        scanDuplicates,
         updateResident,
         addService,
         updateService,

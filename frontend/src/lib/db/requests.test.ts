@@ -26,6 +26,18 @@ describe('requests: database rows ↔ app records', () => {
     expect(row).not.toHaveProperty('status');
     expect(row).not.toHaveProperty('verification_code');
     expect(row).not.toHaveProperty('appointment_date'); // blank date means none
+    expect(row).not.toHaveProperty('urgent_reason'); // not urgent
+    expect(row).not.toHaveProperty('emergency'); // the database decides
+    expect(row).not.toHaveProperty('is_senior');
+  });
+
+  it('reads the priority details, and sends the resident’s urgent reason', () => {
+    const d = fromDocument({ id: 'd2', fee: '0', requirements_submitted: [], is_senior: true, is_pwd: false, is_pregnant: false, urgent_reason: 'Hospital admission', emergency: 'requested' });
+    expect(d).toMatchObject({ isSenior: true, isPwd: false, urgentReason: 'Hospital admission', emergency: 'requested' });
+    // Before migrations/012 runs, the columns are missing: nothing counts.
+    expect(fromDocument({ id: 'd3', fee: '0' })).toMatchObject({ isSenior: false, emergency: 'none', urgentReason: undefined });
+    const row = toDocumentInsert({ ...d, urgentReason: 'Hospital admission' });
+    expect(row.urgent_reason).toBe('Hospital admission');
   });
 
   it('round-trips a court booking', () => {

@@ -122,8 +122,20 @@ export interface DocumentRequest {
   staffNotes?: string;
   /** What the resident wrote when they fixed and resent a returned request. */
   residentNote?: string;
-  verificationCode: string; // Hash for QR verification
+  verificationCode: string; // Printed under the QR code; typed in to check a document
+  /** Set once, by the database, when the request is first approved (migrations/014). */
+  issuedAt?: string;
+  /** SHA-256 of id | type | resident id | name | issue date, stored at issuance and put in the QR code. */
+  documentHash?: string;
   rejectionReason?: string;
+  /** From the resident record when the request was made (lib/priority.ts). */
+  isSenior?: boolean;
+  isPwd?: boolean;
+  /** Marked by staff. */
+  isPregnant?: boolean;
+  /** Why the resident needs it urgently. Counts for priority only once staff confirm it. */
+  urgentReason?: string;
+  emergency?: 'none' | 'requested' | 'confirmed' | 'declined';
   requirementsSubmitted: {
     name: string;
     submitted: boolean;
@@ -154,7 +166,11 @@ export type IncidentCategory =
   | 'Public Safety / Streetlight' 
   | 'Stray Animal Concern' 
   | 'Drainage / Flooding' 
+  | 'Health or Medical Concern'
   | 'Other Community Concern';
+
+/** How soon a report needs attention (Chapter 3, AI Incident Screening). */
+export type ReportUrgency = 'normal' | 'high' | 'urgent';
 
 export type IncidentStatus = 
   | 'received' 
@@ -185,11 +201,29 @@ export interface IncidentReport {
   }[];
   assignedTo?: string;
   assignedRole?: string;
+  /** The official the report was given to, and who the system suggested then (migrations/016). */
+  assignedOfficialId?: string;
+  recommendedOfficialId?: string;
   internalNotes?: string;
   resolutionSummary?: string;
   submittedAt: string;
   /** Photos or PDFs the reporter attached (private "uploads" bucket). */
   attachmentPaths?: string[];
+  /* Screening (migrations/015, lib/screening.ts). Staff only; advisory. */
+  /** Final level: the higher of the keyword level and the AI level. */
+  urgency?: ReportUrgency;
+  ruleUrgency?: ReportUrgency;
+  /** The keywords that matched. */
+  matchedKeywords?: string[];
+  aiCategory?: IncidentCategory;
+  aiUrgency?: ReportUrgency;
+  /** An open report this one may be about (TF-IDF similarity at or above the threshold). */
+  relatedReportId?: string;
+  similarity?: number;
+  /** When the AI and similarity checks ran. */
+  screenedAt?: string;
+  /** Sent without an account: unverified. */
+  isGuest?: boolean;
 }
 
 export interface Appointment {

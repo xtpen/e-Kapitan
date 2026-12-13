@@ -23,5 +23,6 @@ export const INCIDENT_CATEGORIES: IncidentCategory[] = [
   'Public Safety / Streetlight',
   'Stray Animal Concern',
   'Drainage / Flooding',
+  'Health or Medical Concern',
   'Other Community Concern',
 ];

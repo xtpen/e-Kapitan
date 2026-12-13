@@ -7,7 +7,6 @@ import {
   Announcement, 
   AuditLog, 
   KnowledgeBaseItem, 
-  DuplicateRecordFlag,
   Official
 } from '../types';
 
@@ -275,7 +274,7 @@ export const INITIAL_HOUSEHOLDS: Household[] = [
     purok: 'Purok 2 - Riverside',
     address: '#42 Sampaguita St.',
     memberCount: 4,
-    monthlyIncomeBracket: '₱25,000 - ₱40,000',
+    monthlyIncomeBracket: '₱20,000 – ₱39,999',
     is4PsBeneficiary: false,
   },
   {
@@ -286,7 +285,7 @@ export const INITIAL_HOUSEHOLDS: Household[] = [
     purok: 'Purok 1 - Centro',
     address: '#18 Ilang-Ilang Lane',
     memberCount: 2,
-    monthlyIncomeBracket: '₱15,000 - ₱25,000',
+    monthlyIncomeBracket: '₱10,000 – ₱19,999',
     is4PsBeneficiary: false,
   },
   {
@@ -297,7 +296,7 @@ export const INITIAL_HOUSEHOLDS: Household[] = [
     purok: 'Purok 4 - Pag-asa',
     address: '#7 Mabini Extension',
     memberCount: 5,
-    monthlyIncomeBracket: '₱12,000 - ₱18,000',
+    monthlyIncomeBracket: '₱10,000 – ₱19,999',
     is4PsBeneficiary: true,
   },
   {
@@ -308,7 +307,7 @@ export const INITIAL_HOUSEHOLDS: Household[] = [
     purok: 'Purok 3 - Bukidnon',
     address: '#88 Acacia St.',
     memberCount: 3,
-    monthlyIncomeBracket: '₱35,000 - ₱50,000',
+    monthlyIncomeBracket: '₱40,000 – ₱69,999',
     is4PsBeneficiary: false,
   },
   {
@@ -319,26 +318,8 @@ export const INITIAL_HOUSEHOLDS: Household[] = [
     purok: 'Purok 5 - San Roque',
     address: '#12 Camia Street',
     memberCount: 6,
-    monthlyIncomeBracket: 'Below ₱12,000',
+    monthlyIncomeBracket: 'Below ₱10,000',
     is4PsBeneficiary: true,
-  }
-];
-
-export const INITIAL_DUPLICATE_FLAGS: DuplicateRecordFlag[] = [
-  {
-    id: 'dup-001',
-    sourceResidentId: 'res-001',
-    matchedResidentId: 'res-002',
-    matchScore: 94,
-    matchingFields: [
-      'High Name Similarity: "Maria Corazon Santos" vs "Maria C. Santos"',
-      'Exact Birthdate Match: May 14, 1988',
-      'Identical Address: 42 Sampaguita St., Purok 2',
-      'Identical Contact Number: 0917-555-0123'
-    ],
-    status: 'pending_review',
-    detectedDate: '2026-09-08 09:30 AM',
-    resolutionNotes: 'Pending desk clerk verification with primary physical masterfile.'
   }
 ];
 
@@ -448,6 +429,8 @@ export const INITIAL_DOCUMENT_REQUESTS: DocumentRequest[] = [
     assignedStaffName: 'Elena Ramos (Records)',
     staffNotes: 'Checking zoning clearance and sanitary permit attachment.',
     verificationCode: 'VER-B4A-55691-34',
+    emergency: 'requested',
+    urgentReason: 'The permit expires tomorrow. The bakery has to close if it lapses.',
     requirementsSubmitted: [
       { name: 'DTI Registration Certificate', submitted: true, verified: true },
       { name: 'Previous Year Clearance', submitted: true, verified: false },
@@ -476,6 +459,7 @@ export const INITIAL_DOCUMENT_REQUESTS: DocumentRequest[] = [
     assignedStaffName: 'Elena Ramos (Records)',
     staffNotes: 'Approved by Kagawad on Health. Certificate released and QR validated.',
     verificationCode: 'VER-B4A-99882-77',
+    isPwd: true,
     requirementsSubmitted: [
       { name: 'Medical Abstract from San Pablo General Hospital', submitted: true, verified: true },
       { name: 'PWD ID card', submitted: true, verified: true },
@@ -502,6 +486,7 @@ export const INITIAL_DOCUMENT_REQUESTS: DocumentRequest[] = [
     appointmentDate: '2026-09-10',
     appointmentTime: '09:00 AM',
     verificationCode: 'VER-B4A-11234-88',
+    isSenior: true,
     requirementsSubmitted: [
       { name: 'Senior Citizen ID', submitted: true, verified: false },
       { name: 'Meralco Electric Bill', submitted: true, verified: false }
@@ -958,3 +943,27 @@ const generateDemoResidents = (count: number): Resident[] => {
 };
 
 INITIAL_RESIDENTS.push(...generateDemoResidents(300));
+
+/** A household record for each generated family (income and 4Ps for Programs); about 1 in 10 has no income recorded. */
+{
+  const brackets = ['Below ₱10,000', '₱10,000 – ₱19,999', '₱10,000 – ₱19,999', '₱20,000 – ₱39,999', '₱20,000 – ₱39,999', '₱40,000 – ₱69,999', '₱70,000 and above'];
+  const families = new Map<string, Resident[]>();
+  for (const r of INITIAL_RESIDENTS) if (r.householdId.startsWith('hh-gen-')) families.set(r.householdId, [...(families.get(r.householdId) ?? []), r]);
+  for (const [id, members] of families) {
+    const k = Number(id.slice(7));
+    const roll = (k * 2654435761) % 1000 / 1000; // fixed per household, so every teammate sees the same
+    const head = members.find(m => m.isHouseholdHead) ?? members[0];
+    const income = roll < 0.1 ? '' : brackets[Math.floor(((roll - 0.1) / 0.9) * brackets.length)];
+    INITIAL_HOUSEHOLDS.push({
+      id,
+      householdNumber: `HH-2025-${String(k).padStart(4, '0')}`,
+      headName: [head.firstName, head.middleName, head.lastName].filter(Boolean).join(' '),
+      headResidentId: head.id,
+      purok: head.purok,
+      address: head.address,
+      memberCount: members.length,
+      monthlyIncomeBracket: income,
+      is4PsBeneficiary: income !== '' && brackets.indexOf(income) <= 1 && roll % 0.1 < 0.04,
+    });
+  }
+}

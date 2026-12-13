@@ -1488,10 +1488,456 @@ create policy "residents: staff remove unlinked new" on public.residents for del
 
 
 -- ---------------------------------------------------------------------
--- 19. BUG & SECURITY HARDENING FIXES (idempotent)
+-- 19. PRIORITY ON THE STAFF REQUESTS LIST (same as migrations/012_request_priority.sql,
+-- without its step C for older requests)
 -- ---------------------------------------------------------------------
 
--- 19.1 Safe JSON header helper (avoids crash when request.headers is '')
+
+-- ---------------------------------------------------------------------
+-- A. What the score is built from. Senior and PWD are copied from the resident record when
+-- the request is made, so desk staff (who can't open resident records) still see them.
+-- ---------------------------------------------------------------------
+alter table public.document_requests
+  add column if not exists is_senior     boolean not null default false,
+  add column if not exists is_pwd        boolean not null default false,
+  add column if not exists is_pregnant   boolean not null default false,
+  add column if not exists urgent_reason text check (urgent_reason is null or char_length(urgent_reason) <= 300),
+  add column if not exists emergency     text not null default 'none'
+                                         check (emergency in ('none', 'requested', 'confirmed', 'declined'));
+
+
+-- ---------------------------------------------------------------------
+-- B. Residents may only ask for emergency priority (with a reason). Confirming it, and
+-- marking a pregnant resident, is for staff with "documents" access. Runs after
+-- document_requests_guard (triggers run in name order).
+-- ---------------------------------------------------------------------
+-- Senior (marked on the record, or 60 or older, RA 9994) and PWD, read past the residents
+-- rules so desk staff and the resident's own request both get them.
+create or replace function public.resident_priority_flags(rid uuid, out senior boolean, out pwd boolean)
+language sql stable security definer set search_path = public as $$
+  select coalesce(r.is_senior, false) or r.birth_date <= current_date - interval '60 years',
+         coalesce(r.is_pwd, false)
+  from residents r where r.id = rid
+$$;
+revoke all on function public.resident_priority_flags(uuid) from public, anon;
+grant execute on function public.resident_priority_flags(uuid) to authenticated;
+
+-- Not security definer: from_app() must see who is really calling.
+create or replace function public.document_requests_priority() returns trigger
+language plpgsql as $$
+declare
+  staff boolean := not public.from_app() or public.has_access('documents');
+  f record;
+begin
+  if tg_op = 'INSERT' then
+    select * into f from public.resident_priority_flags(new.resident_id);
+    new.is_senior := coalesce(f.senior, false);
+    new.is_pwd := coalesce(f.pwd, false);
+    new.urgent_reason := nullif(trim(new.urgent_reason), '');
+    if not staff then
+      new.is_pregnant := false;
+      new.emergency := case when new.urgent_reason is null then 'none' else 'requested' end;
+    end if;
+  elsif not staff then
+    new.is_senior := old.is_senior;
+    new.is_pwd := old.is_pwd;
+    new.is_pregnant := old.is_pregnant;
+    new.urgent_reason := old.urgent_reason;
+    new.emergency := old.emergency;
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists document_requests_priority on public.document_requests;
+create trigger document_requests_priority before insert or update on public.document_requests
+  for each row execute function public.document_requests_priority();
+
+
+-- ---------------------------------------------------------------------
+-- D. The weights (Table 3.8). Staff read them; staff with "management" access change them.
+-- ---------------------------------------------------------------------
+create table if not exists public.priority_weights (
+  criterion  text primary key check (criterion in ('emergency', 'senior', 'pwd', 'pregnant', 'appointment')),
+  weight     int not null check (weight between 0 and 100),
+  updated_at timestamptz not null default now()
+);
+insert into public.priority_weights (criterion, weight) values
+  ('emergency', 50), ('senior', 30), ('pwd', 30), ('pregnant', 30), ('appointment', 20)
+on conflict (criterion) do nothing;
+
+alter table public.priority_weights enable row level security;
+drop policy if exists "priority weights: staff read" on public.priority_weights;
+create policy "priority weights: staff read" on public.priority_weights for select to authenticated
+  using ((select public.has_access('documents')) or (select public.has_access('management')));
+drop policy if exists "priority weights: management changes" on public.priority_weights;
+create policy "priority weights: management changes" on public.priority_weights for update to authenticated
+  using ((select public.has_access('management'))) with check ((select public.has_access('management')));
+
+
+-- ---------------------------------------------------------------------
+-- 20. POSSIBLE DUPLICATE RESIDENT RECORDS (same as migrations/013_duplicate_flags.sql)
+-- ---------------------------------------------------------------------
+
+create table if not exists public.duplicate_flags (
+  id                  uuid primary key default gen_random_uuid(),
+  source_resident_id  uuid not null references public.residents(id) on delete cascade, -- archived if merged
+  matched_resident_id uuid not null references public.residents(id) on delete cascade, -- kept if merged
+  match_score         int not null check (match_score between 0 and 100),
+  matching_fields     text[] not null default '{}',
+  status              text not null default 'pending_review'
+                      check (status in ('pending_review', 'resolved_merged', 'resolved_kept_separate', 'false_positive')),
+  detected_at         timestamptz not null default now(),
+  reviewed_by         text,
+  reviewed_at         timestamptz,
+  resolution_notes    text check (resolution_notes is null or char_length(resolution_notes) <= 1000),
+  -- The same pair in either order, so a pair is never flagged twice.
+  pair_key            text generated always as (
+                        least(source_resident_id::text, matched_resident_id::text) || ':' ||
+                        greatest(source_resident_id::text, matched_resident_id::text)) stored,
+  constraint duplicate_flags_two_records check (source_resident_id <> matched_resident_id),
+  constraint duplicate_flags_one_per_pair unique (pair_key)
+);
+create index if not exists duplicate_flags_pending_idx on public.duplicate_flags (status) where status = 'pending_review';
+
+-- Who reviewed and when come from the database, not the app.
+create or replace function public.duplicate_flags_guard() returns trigger
+language plpgsql as $$
+begin
+  if tg_op = 'UPDATE' and new.status is distinct from old.status then
+    new.reviewed_by := coalesce((select full_name from public.profiles where id = auth.uid()), new.reviewed_by);
+    new.reviewed_at := now();
+  end if;
+  if tg_op = 'UPDATE' then
+    -- The pair and its score stay as detected.
+    new.source_resident_id := old.source_resident_id;
+    new.matched_resident_id := old.matched_resident_id;
+    new.match_score := old.match_score;
+    new.matching_fields := old.matching_fields;
+    new.detected_at := old.detected_at;
+  end if;
+  return new;
+end $$;
+drop trigger if exists duplicate_flags_guard on public.duplicate_flags;
+create trigger duplicate_flags_guard before update on public.duplicate_flags
+  for each row execute function public.duplicate_flags_guard();
+
+alter table public.duplicate_flags enable row level security;
+drop policy if exists "duplicate flags: residents staff read" on public.duplicate_flags;
+create policy "duplicate flags: residents staff read" on public.duplicate_flags for select to authenticated
+  using ((select public.has_access('residents')));
+drop policy if exists "duplicate flags: residents staff add" on public.duplicate_flags;
+create policy "duplicate flags: residents staff add" on public.duplicate_flags for insert to authenticated
+  with check ((select public.has_access('residents')) and status = 'pending_review');
+drop policy if exists "duplicate flags: residents staff review" on public.duplicate_flags;
+create policy "duplicate flags: residents staff review" on public.duplicate_flags for update to authenticated
+  using ((select public.has_access('residents'))) with check ((select public.has_access('residents')));
+
+
+-- ---------------------------------------------------------------------
+-- 21. DOCUMENT VERIFICATION WITH SHA-256 AND A QR CODE (same as migrations/014_document_hash.sql)
+-- ---------------------------------------------------------------------
+
+alter table public.document_requests
+  add column if not exists issued_at     timestamptz,
+  add column if not exists document_hash text check (document_hash is null or document_hash ~ '^[0-9a-f]{64}$');
+
+-- A. The text that is hashed. The app's demo mode builds the same text (frontend/src/lib/docHash.ts).
+create or replace function public.document_hash_input(d public.document_requests) returns text
+language sql immutable set search_path = public as $$
+  select d.id::text || '|' || d.document_type || '|' || coalesce(d.resident_id::text, '') || '|'
+         || coalesce(d.resident_name, '') || '|' || to_char(d.issued_at at time zone 'Asia/Manila', 'YYYY-MM-DD')
+$$;
+
+create or replace function public.document_sha256(d public.document_requests) returns text
+language sql immutable set search_path = public as $$
+  select encode(sha256(convert_to(public.document_hash_input(d), 'UTF8')), 'hex')
+$$;
+
+-- B. Issuing. The hash and issue date are set once, by the database, the first time the request
+-- is approved. Nobody can write them from the app. ("zz" runs this trigger after the others.)
+create or replace function public.document_requests_issue() returns trigger
+language plpgsql as $$
+begin
+  if tg_op = 'UPDATE' then
+    new.document_hash := old.document_hash;
+    new.issued_at := old.issued_at;
+  else
+    new.document_hash := null;
+    new.issued_at := null;
+  end if;
+  if new.document_hash is null and new.status in ('approved', 'ready_for_release', 'completed') then
+    new.issued_at := now();
+    new.document_hash := public.document_sha256(new);
+  end if;
+  return new;
+end $$;
+drop trigger if exists document_requests_zz_issue on public.document_requests;
+create trigger document_requests_zz_issue before insert or update on public.document_requests
+  for each row execute function public.document_requests_issue();
+
+-- C. Documents approved before this migration: issued on the day they were approved or completed.
+alter table public.document_requests disable trigger documents_updated_at;
+alter table public.document_requests disable trigger document_requests_zz_issue;
+update public.document_requests d set issued_at = coalesce(d.completed_at, d.updated_at)
+  where d.document_hash is null and d.status in ('approved', 'ready_for_release', 'completed');
+update public.document_requests d set document_hash = public.document_sha256(d)
+  where d.document_hash is null and d.issued_at is not null;
+alter table public.document_requests enable trigger document_requests_zz_issue;
+alter table public.document_requests enable trigger documents_updated_at;
+
+-- D. Checking a document (anyone, signed in or not). Only what is printed on it comes back,
+-- and only for a VALID result.
+--   result 'valid'      the record is issued and all hashes match
+--   result 'invalid'    the record changed after it was issued, the QR hash is wrong, or it was turned down
+--   result 'not_issued' the request is still being processed
+--   no row              no document has this code
+drop function if exists public.verify_document(text);
+create or replace function public.verify_document(code text, qr_hash text default null)
+returns table (result text, reference_number text, document_title text, resident_name text, purok text,
+               purpose text, issued_at timestamptz)
+language plpgsql stable security definer set search_path = public as $$
+declare d public.document_requests;
+begin
+  select * into d from document_requests r where r.verification_code = lower(trim(code));
+  if not found then return; end if;
+  if d.status in ('submitted', 'under_review', 'returned') then
+    return query select 'not_issued', null::text, null::text, null::text, null::text, null::text, null::timestamptz;
+  elsif d.status in ('approved', 'ready_for_release', 'completed')
+        and d.document_hash is not null
+        and public.document_sha256(d) = d.document_hash
+        and (qr_hash is null or lower(trim(qr_hash)) = d.document_hash) then
+    return query select 'valid', d.reference_number, d.document_title, d.resident_name, d.purok, d.purpose, d.issued_at;
+  else
+    return query select 'invalid', null::text, null::text, null::text, null::text, null::text, null::timestamptz;
+  end if;
+end $$;
+revoke execute on function public.verify_document(text, text) from public;
+grant execute on function public.verify_document(text, text) to anon, authenticated;
+
+
+-- ---------------------------------------------------------------------
+-- 22. SCREENING AND PRIORITY OF REPORTS (same as migrations/015_report_screening.sql)
+-- ---------------------------------------------------------------------
+
+-- A. A category for health and medical concerns (eight categories, as in Table 3.9).
+alter table public.incident_reports drop constraint if exists incident_reports_category_check;
+alter table public.incident_reports add constraint incident_reports_category_check check (category in (
+  'Noise Disturbance', 'Neighbor Dispute', 'Sanitation & Garbage', 'Public Safety / Streetlight',
+  'Stray Animal Concern', 'Drainage / Flooding', 'Health or Medical Concern', 'Other Community Concern'));
+
+-- B. Screening results on each report.
+alter table public.incident_reports
+  add column if not exists urgency          text not null default 'normal' check (urgency in ('normal', 'high', 'urgent')),
+  add column if not exists rule_urgency     text not null default 'normal' check (rule_urgency in ('normal', 'high', 'urgent')),
+  add column if not exists matched_keywords text[] not null default '{}',
+  add column if not exists ai_category      text check (ai_category is null or ai_category in (
+    'Noise Disturbance', 'Neighbor Dispute', 'Sanitation & Garbage', 'Public Safety / Streetlight',
+    'Stray Animal Concern', 'Drainage / Flooding', 'Health or Medical Concern', 'Other Community Concern')),
+  add column if not exists ai_urgency       text check (ai_urgency is null or ai_urgency in ('normal', 'high', 'urgent')),
+  add column if not exists related_report_id uuid references public.incident_reports(id) on delete set null,
+  add column if not exists similarity       real check (similarity is null or similarity between 0 and 1),
+  add column if not exists screened_at      timestamptz;
+alter table public.incident_reports drop constraint if exists incident_reports_not_related_to_itself;
+alter table public.incident_reports add constraint incident_reports_not_related_to_itself check (related_report_id <> id);
+create index if not exists incident_reports_unscreened_idx on public.incident_reports (submitted_at) where screened_at is null;
+
+-- C. Keyword lists. Anyone can read them (the report form uses the urgent list to show emergency
+-- hotlines); staff with "management" access change them.
+create table if not exists public.report_keywords (
+  phrase     text primary key check (char_length(phrase) between 2 and 60),
+  level      text not null check (level in ('urgent', 'high')),
+  updated_at timestamptz not null default now()
+);
+alter table public.report_keywords enable row level security;
+drop policy if exists "report keywords: everyone reads" on public.report_keywords;
+create policy "report keywords: everyone reads" on public.report_keywords for select to anon, authenticated using (true);
+drop policy if exists "report keywords: management changes" on public.report_keywords;
+create policy "report keywords: management changes" on public.report_keywords for all to authenticated
+  using ((select public.has_access('management'))) with check ((select public.has_access('management')));
+grant select on public.report_keywords to anon, authenticated;
+
+-- The starting lists (same as DEFAULT_KEYWORDS in frontend/src/lib/screening.ts).
+insert into public.report_keywords (phrase, level)
+select p, 'urgent' from unnest(array[
+  'fire', 'on fire', 'sunog', 'nasusunog', 'nasunog', 'apoy',
+  'drowning', 'drowned', 'nalulunod', 'nalunod',
+  'unconscious', 'walang malay', 'nawalan ng malay', 'not breathing', 'hindi humihinga', 'di humihinga',
+  'gun', 'baril', 'binaril', 'shooting', 'pamamaril', 'knife', 'kutsilyo', 'itak', 'sinaksak', 'stabbed', 'stabbing',
+  'weapon', 'armas', 'severe bleeding', 'bleeding heavily', 'maraming dugo', 'duguan',
+  'heart attack', 'atake sa puso', 'stroke', 'electrocuted', 'nakuryente', 'gas leak', 'tagas ng gas',
+  'explosion', 'sumabog', 'pagsabog', 'collapsed', 'gumuho', 'landslide', 'trapped', 'naipit',
+  'missing child', 'nawawalang bata', 'kidnap', 'dinukot', 'rape', 'ginahasa']) p
+union all
+select p, 'high' from unnest(array[
+  'flood', 'flooding', 'baha', 'bumabaha', 'binaha', 'rising water', 'tumataas ang tubig',
+  'fight', 'fighting', 'away', 'nag aaway', 'rambol', 'suntukan', 'injured', 'injury', 'sugatan', 'nasugatan',
+  'accident', 'aksidente', 'banggaan', 'nabangga', 'threat', 'threatened', 'nagbabanta', 'pagbabanta',
+  'theft', 'stolen', 'nakaw', 'ninakaw', 'magnanakaw', 'robbery', 'holdap', 'snatcher',
+  'dog bite', 'nakagat', 'kinagat', 'rabies', 'rabid', 'live wire', 'sparking', 'kable', 'fallen tree',
+  'natumbang puno', 'nabuwal', 'open manhole', 'smoke', 'usok', 'sick', 'may sakit', 'nahimatay', 'fainted', 'dengue']) p
+on conflict (phrase) do nothing;
+
+-- D. Matching: lowercase, accents removed, letters and digits only, whole words.
+create or replace function public.report_norm(t text) returns text
+language sql immutable set search_path = public as $$
+  select trim(regexp_replace(translate(lower(coalesce(t, '')), 'áàâäãéèêëíìîïóòôöõúùûüñç', 'aaaaaeeeeiiiiooooouuuunc'), '[^a-z0-9]+', ' ', 'g'))
+$$;
+
+create or replace function public.report_rule_urgency(t text, out level text, out matched text[])
+language sql stable security definer set search_path = public as $$
+  with hits as (
+    select k.phrase, k.level from report_keywords k
+    where public.report_norm(k.phrase) <> ''
+      and ' ' || public.report_norm(t) || ' ' like '% ' || public.report_norm(k.phrase) || ' %'
+  ), top as (
+    select case when exists (select 1 from hits where hits.level = 'urgent') then 'urgent'
+                when exists (select 1 from hits) then 'high' else 'normal' end as lvl
+  )
+  select top.lvl, coalesce(array(select h.phrase from hits h where h.level = top.lvl order by h.phrase), '{}')
+  from top
+$$;
+
+-- E. On every new or changed report: the keyword level, and the final level. A new report starts
+-- unscreened, whatever the sender put in these columns. ("zz" runs this after the other triggers.)
+create or replace function public.incident_reports_screen() returns trigger
+language plpgsql as $$
+declare r record;
+begin
+  -- What the reporter wrote. (Not the title: the app builds it from the category name, so
+  -- "Drainage / Flooding" would always match "flooding".)
+  r := public.report_rule_urgency(new.description);
+  new.rule_urgency := r.level;
+  new.matched_keywords := r.matched;
+  if tg_op = 'INSERT' then
+    new.ai_category := null; new.ai_urgency := null; new.related_report_id := null;
+    new.similarity := null; new.screened_at := null;
+  end if;
+  new.urgency := case when 'urgent' in (new.rule_urgency, new.ai_urgency) then 'urgent'
+                      when 'high' in (new.rule_urgency, new.ai_urgency) then 'high' else 'normal' end;
+  return new;
+end $$;
+drop trigger if exists incident_reports_zz_screen on public.incident_reports;
+create trigger incident_reports_zz_screen before insert or update on public.incident_reports
+  for each row execute function public.incident_reports_screen();
+
+-- F. Reports filed before this migration get their keyword level (they are screened by the AI
+-- when staff next open the app).
+update public.incident_reports set rule_urgency = rule_urgency where screened_at is null;
+
+-- ---------------------------------------------------------------------
+-- 23. TASK ASSIGNMENT AND SUBSTITUTES (same as migrations/016_task_assignment.sql)
+-- ---------------------------------------------------------------------
+
+-- A. Who is in charge of each kind of report (Table 3.9). Roles are matched against an official's
+-- position or committee, e.g. 'Barangay Captain' or 'Committee on Peace and Order'.
+create table if not exists public.report_roles (
+  category      text primary key check (category in (
+    'Noise Disturbance', 'Neighbor Dispute', 'Sanitation & Garbage', 'Public Safety / Streetlight',
+    'Stray Animal Concern', 'Drainage / Flooding', 'Health or Medical Concern', 'Other Community Concern')),
+  primary_roles text[] not null default '{}',
+  related_roles text[] not null default '{}',
+  updated_at    timestamptz not null default now()
+);
+alter table public.report_roles enable row level security;
+drop policy if exists "report roles: staff read" on public.report_roles;
+create policy "report roles: staff read" on public.report_roles for select to authenticated
+  using ((select public.has_access('complaints')) or (select public.has_access('management')));
+drop policy if exists "report roles: management changes" on public.report_roles;
+create policy "report roles: management changes" on public.report_roles for all to authenticated
+  using ((select public.has_access('management'))) with check ((select public.has_access('management')));
+revoke all on public.report_roles from anon;
+grant select, insert, update, delete on public.report_roles to authenticated;
+
+-- The starting mapping (same as DEFAULT_ROLE_MAP in frontend/src/lib/assignment.ts).
+insert into public.report_roles (category, primary_roles, related_roles) values
+  ('Noise Disturbance',           '{"Committee on Peace and Order"}',       '{"Barangay Captain"}'),
+  ('Neighbor Dispute',            '{"Barangay Captain"}',                   '{"Committee on Peace and Order"}'),
+  ('Sanitation & Garbage',        '{"Committee on Health and Sanitation"}', '{"Barangay Captain"}'),
+  ('Public Safety / Streetlight', '{"Committee on Public Works"}',          '{"Committee on Peace and Order"}'),
+  ('Stray Animal Concern',        '{"Committee on Health and Sanitation"}', '{"Committee on Peace and Order"}'),
+  ('Drainage / Flooding',         '{"Committee on Public Works"}',          '{"Committee on Disaster Risk Reduction"}'),
+  ('Health or Medical Concern',   '{"Committee on Health and Sanitation"}', '{"Barangay Captain"}'),
+  ('Other Community Concern',     '{"Barangay Secretary"}',                 '{"Barangay Captain"}')
+on conflict (category) do nothing;
+
+-- A2. The caseload the barangay counts as full (C). One row.
+create table if not exists public.assignment_settings (
+  id            boolean primary key default true check (id),
+  full_caseload int not null default 10 check (full_caseload between 1 and 100),
+  updated_at    timestamptz not null default now()
+);
+alter table public.assignment_settings enable row level security;
+drop policy if exists "assignment settings: staff read" on public.assignment_settings;
+create policy "assignment settings: staff read" on public.assignment_settings for select to authenticated
+  using ((select public.has_access('complaints')) or (select public.has_access('management')));
+drop policy if exists "assignment settings: management changes" on public.assignment_settings;
+create policy "assignment settings: management changes" on public.assignment_settings for update to authenticated
+  using ((select public.has_access('management'))) with check ((select public.has_access('management')));
+revoke all on public.assignment_settings from anon;
+grant select, update on public.assignment_settings to authenticated;
+insert into public.assignment_settings (id) values (true) on conflict (id) do nothing;
+
+-- B. Who the report was given to, and who the system suggested at that moment. assigned_to keeps
+-- the name as shown to residents; it can also be a group such as the tanod or the Lupon.
+alter table public.incident_reports
+  add column if not exists assigned_official_id    uuid references public.officials(id) on delete set null,
+  add column if not exists recommended_official_id uuid references public.officials(id) on delete set null;
+create index if not exists incident_reports_assigned_official on public.incident_reports (assigned_official_id)
+  where status in ('assigned', 'in_progress', 'hearing_scheduled');
+
+-- C. Residents and guests cannot fill these in when they file (same guard as before, plus the two).
+create or replace function public.incident_reports_guard() returns trigger
+language plpgsql as $$
+begin
+  if public.from_app() and not public.has_access('complaints') then
+    new.status := 'received';
+    new.status_history := jsonb_build_array(jsonb_build_object(
+      'status', 'received', 'updatedAt', now(), 'updatedBy', 'System', 'note', 'Report received.'));
+    new.assigned_to := null; new.assigned_role := null;
+    new.assigned_official_id := null; new.recommended_official_id := null;
+    new.resolution_summary := null;
+    new.reporter_profile_id := auth.uid();
+  end if;
+  return new;
+end $$;
+
+-- D. Reports assigned before this migration: link them to the official whose name they start with.
+update public.incident_reports r
+   set assigned_official_id = o.id
+  from public.officials o
+ where r.assigned_official_id is null
+   and r.assigned_to is not null
+   and r.assigned_to like o.name || '%'
+   and (select count(*) from public.officials o2 where r.assigned_to like o2.name || '%') = 1;
+
+-- ---------------------------------------------------------------------
+-- 24. ELIGIBILITY PROGRAMS (same as migrations/017_eligibility_programs.sql)
+-- ---------------------------------------------------------------------
+create table if not exists public.programs (
+  id              uuid primary key default gen_random_uuid(),
+  name            text not null check (length(btrim(name)) between 1 and 120),
+  description     text not null default '',
+  -- [{ "kind": "income", "atMost": 1 }, { "kind": "fourPs" }, ...]
+  household_rules jsonb not null default '[]' check (jsonb_typeof(household_rules) = 'array'),
+  -- [{ "kind": "senior" }, { "kind": "age", "min": 15, "max": 24 }, ...]
+  member_rules    jsonb not null default '[]' check (jsonb_typeof(member_rules) = 'array'),
+  status          text not null default 'active' check (status in ('active', 'closed')),
+  created_at      timestamptz not null default now(),
+  updated_at      timestamptz not null default now()
+);
+alter table public.programs enable row level security;
+drop policy if exists "programs: records staff" on public.programs;
+create policy "programs: records staff" on public.programs for all to authenticated
+  using ((select public.has_access('residents'))) with check ((select public.has_access('residents')));
+revoke all on public.programs from anon;
+grant select, insert, update, delete on public.programs to authenticated;
+
+
+-- ---------------------------------------------------------------------
+-- 25. BUG & SECURITY HARDENING FIXES (idempotent)
+-- ---------------------------------------------------------------------
+
+-- 25. Safe JSON header helper (avoids crash when request.headers is '')
 create or replace function public.audit_logs_stamp() returns trigger
 language plpgsql set search_path = public as $$
 declare forwarded text;
@@ -1510,7 +1956,7 @@ begin
   return new;
 end $$;
 
--- 19.2 Fix is_staff(): orphan admins without an active personnel row are not active staff.
+-- 25. Fix is_staff(): orphan admins without an active personnel row are not active staff.
 create or replace function public.is_staff() returns boolean
 language sql stable security definer set search_path = public as $$
   select exists (
@@ -1522,13 +1968,13 @@ language sql stable security definer set search_path = public as $$
              and p.status = 'active')
 $$;
 
--- 19.3 Restrict "profiles: resident staff verify" to citizen accounts only.
+-- 25. Restrict "profiles: resident staff verify" to citizen accounts only.
 drop policy if exists "profiles: resident staff verify" on public.profiles;
 create policy "profiles: resident staff verify" on public.profiles for update to authenticated
   using ((select public.has_access('residents')) and role = 'citizen')
   with check ((select public.has_access('residents')) and role = 'citizen');
 
--- 19.4 Protect super_admin personnel rows from UPDATE and DELETE by non-superadmins.
+-- 25. Protect super_admin personnel rows from UPDATE and DELETE by non-superadmins.
 create or replace function public.personnel_guard() returns trigger
 language plpgsql set search_path = public as $$
 begin
@@ -1551,7 +1997,7 @@ drop trigger if exists personnel_guard on public.personnel;
 create trigger personnel_guard before insert or update or delete on public.personnel
   for each row execute function public.personnel_guard();
 
--- 19.5 Fix last-superadmin lockout regression when deleting or demoting the only super_admin.
+-- 25. Fix last-superadmin lockout regression when deleting or demoting the only super_admin.
 create or replace function public.personnel_sync_role() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
@@ -1579,7 +2025,7 @@ begin
   return null;
 end $$;
 
--- 19.6 Prevent verified residents from deleting/swapping their approved valid-id.* upload.
+-- 25. Prevent verified residents from deleting/swapping their approved valid-id.* upload.
 drop policy if exists "uploads: delete own" on storage.objects;
 create policy "uploads: delete own" on storage.objects for delete to authenticated
   using (
@@ -1592,7 +2038,7 @@ create policy "uploads: delete own" on storage.objects for delete to authenticat
     )
   );
 
--- 19.7 Guard keep_verified() against non-array JSONB inputs.
+-- 25. Guard keep_verified() against non-array JSONB inputs.
 create or replace function public.keep_verified(old_reqs jsonb, new_reqs jsonb) returns jsonb
 language sql immutable set search_path = public as $$
   with
@@ -1605,7 +2051,7 @@ language sql immutable set search_path = public as $$
   from new_arr, jsonb_array_elements(new_arr.v) r
 $$;
 
--- 19.8 Fix document_requests_guard(): Manila timezone, available_online check, INSERT past-date check,
+-- 25. Fix document_requests_guard(): Manila timezone, available_online check, INSERT past-date check,
 --      exemption reason check, and preserve appointment_time on resubmission.
 create or replace function public.document_requests_guard() returns trigger
 language plpgsql as $$
@@ -1659,7 +2105,7 @@ begin
   return new;
 end $$;
 
--- 19.9 Fix court_reservations_guard() & appointments_guard(): Manila dates, 60-day window, no cancelling past events.
+-- 25. Fix court_reservations_guard() & appointments_guard(): Manila dates, 60-day window, no cancelling past events.
 create or replace function public.court_reservations_guard() returns trigger
 language plpgsql as $$
 declare today_ph date := (now() at time zone 'Asia/Manila')::date;
@@ -1719,7 +2165,7 @@ begin
   return new;
 end $$;
 
--- 19.10 Fix file_report(): safe JSON header cast, path traversal guard, title/purok validation,
+-- 25. Fix file_report(): safe JSON header cast, path traversal guard, title/purok validation,
 --       and do not store auth.uid() in reporter_profile_id when is_anonymous = true.
 create or replace function public.file_report(report jsonb) returns text
 language plpgsql security definer set search_path = public as $$
@@ -1774,7 +2220,7 @@ begin
 end $$;
 grant execute on function public.file_report(jsonb) to anon, authenticated;
 
--- 19.11 Keep knowledge_base.last_updated accurate on every update.
+-- 25. Keep knowledge_base.last_updated accurate on every update.
 create or replace function public.knowledge_base_touch() returns trigger
 language plpgsql as $$
 begin
@@ -1785,34 +2231,14 @@ drop trigger if exists knowledge_base_touch on public.knowledge_base;
 create trigger knowledge_base_touch before update on public.knowledge_base
   for each row execute function public.knowledge_base_touch();
 
--- 19.12 Return document_type and validity_months from verify_document().
-drop function if exists public.verify_document(text);
-create or replace function public.verify_document(code text)
-returns table (
-  reference_number text,
-  document_type text,
-  document_title text,
-  resident_name text,
-  status text,
-  completed_at timestamptz,
-  validity_months integer
-)
-language sql stable security definer set search_path = public as $$
-  select d.reference_number, d.document_type, d.document_title, d.resident_name, d.status, d.completed_at, s.validity_months
-  from document_requests d
-  left join services s on s.id = d.document_type
-  where d.verification_code = trim(code) and d.status in ('approved', 'ready_for_release', 'completed')
-$$;
-grant execute on function public.verify_document(text) to anon, authenticated;
-
 
 -- ---------------------------------------------------------------------
--- 20. EMPLOYED PLATFORM CAPABILITIES (idempotent)
+-- 26. EMPLOYED PLATFORM CAPABILITIES (idempotent)
 --     Notifications, Duplicate Flags, Barangay Settings & Hall Closures,
 --     Payment/Expiry columns, Server-side Audit Triggers, and Atomic RPCs.
 -- ---------------------------------------------------------------------
 
--- 20.1 Persistent notifications table
+-- 26. Persistent notifications table
 create table if not exists public.notifications (
   id         uuid primary key default gen_random_uuid(),
   user_id    uuid not null references public.profiles(id) on delete cascade,
@@ -1836,25 +2262,7 @@ drop policy if exists "notifications: staff insert" on public.notifications;
 create policy "notifications: staff insert" on public.notifications for insert to authenticated
   with check ((select public.is_staff()));
 
--- 20.2 Persistent duplicate resident flags table
-create table if not exists public.duplicate_record_flags (
-  id                  text primary key,
-  source_resident_id  uuid not null references public.residents(id) on delete cascade,
-  matched_resident_id uuid not null references public.residents(id) on delete cascade,
-  match_score         integer not null check (match_score between 0 and 100),
-  matching_fields     text[] not null default '{}',
-  status              text not null default 'pending_review'
-    check (status in ('pending_review', 'resolved_merged', 'resolved_kept_separate', 'false_positive')),
-  detected_at         timestamptz not null default now(),
-  reviewed_by         text,
-  resolution_notes    text not null default ''
-);
-alter table public.duplicate_record_flags enable row level security;
-drop policy if exists "duplicate flags: residents staff" on public.duplicate_record_flags;
-create policy "duplicate flags: residents staff" on public.duplicate_record_flags for all to authenticated
-  using ((select public.has_access('residents'))) with check ((select public.has_access('residents')));
-
--- 20.3 Barangay settings & hall closures tables
+-- 26. Barangay settings & hall closures tables
 create table if not exists public.barangay_settings (
   key        text primary key,
   value      text not null,
@@ -1913,7 +2321,7 @@ begin
   return new;
 end $$;
 
--- 20.4 Payment & issuance tracking columns on document_requests
+-- 26. Payment & issuance tracking columns on document_requests
 alter table public.document_requests
   add column if not exists payment_status text not null default 'unpaid'
     check (payment_status in ('unpaid', 'paid', 'exempt')),
@@ -1923,7 +2331,7 @@ alter table public.document_requests
   add column if not exists issued_at timestamptz,
   add column if not exists expires_at timestamptz;
 
--- 20.5 Server-side audit trigger for sensitive mutations (cannot be bypassed by direct API calls)
+-- 26. Server-side audit trigger for sensitive mutations (cannot be bypassed by direct API calls)
 create or replace function public.audit_sensitive_change() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare
@@ -1967,7 +2375,7 @@ drop trigger if exists audit_staff_invites_change on public.staff_invites;
 create trigger audit_staff_invites_change after insert or update or delete on public.staff_invites
   for each row execute function public.audit_sensitive_change();
 
--- 20.6 Atomic create_resident_and_link() RPC (prevents orphaned resident records)
+-- 26. Atomic create_resident_and_link() RPC (prevents orphaned resident records)
 create or replace function public.create_resident_and_link(p_profile_id uuid, p_resident jsonb)
 returns text
 language plpgsql security definer set search_path = public as $$
@@ -2011,7 +2419,7 @@ begin
 end $$;
 grant execute on function public.create_resident_and_link(uuid, jsonb) to authenticated;
 
--- 20.7 Rejected citizen re-application RPC
+-- 26. Rejected citizen re-application RPC
 create or replace function public.reapply_verification(p_full_name text, p_mobile text, p_address text)
 returns void
 language plpgsql security definer set search_path = public as $$
@@ -2033,7 +2441,7 @@ grant execute on function public.reapply_verification(text, text, text) to authe
 
 
 -- ---------------------------------------------------------------------
--- 21. PERFORMANCE INDEXES & SCHEMA HYGIENE (idempotent)
+-- 27. PERFORMANCE INDEXES & SCHEMA HYGIENE (idempotent)
 -- ---------------------------------------------------------------------
 create extension if not exists pg_trgm;
 

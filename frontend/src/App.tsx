@@ -30,6 +30,7 @@ import { LandingPage } from './components/auth/LandingPage';
 import { LogoMark } from './components/ui/Logo';
 import { StaffJoinPage } from './components/auth/StaffJoinPage';
 import { joinCodeFromAddress } from './lib/db/personnel';
+import { linkFromAddress } from './lib/docHash';
 import { usingSupabase } from './lib/supabase';
 import { ResidentShell } from './components/layout/ResidentShell';
 import { GuidedTour } from './components/resident/GuidedTour';
@@ -99,6 +100,8 @@ const AdminServices = lazyNamed(() => import('./components/admin/AdminServices')
 const AdminOfficials = lazyNamed(() => import('./components/admin/AdminOfficials'), 'AdminOfficials');
 const AdminChatbotKnowledge = lazyNamed(() => import('./components/admin/AdminChatbotKnowledge'), 'AdminChatbotKnowledge');
 const AdminReports = lazyNamed(() => import('./components/admin/AdminReports'), 'AdminReports');
+const AdminTrends = lazyNamed(() => import('./components/admin/AdminTrends'), 'AdminTrends');
+const AdminPrograms = lazyNamed(() => import('./components/admin/AdminPrograms'), 'AdminPrograms');
 const AdminAuditLogs = lazyNamed(() => import('./components/admin/AdminAuditLogs'), 'AdminAuditLogs');
 const AdminAnnouncements = lazyNamed(() => import('./components/admin/AdminAnnouncements'), 'AdminAnnouncements');
 const AdminNotifications = lazyNamed(() => import('./components/admin/AdminNotifications'), 'AdminNotifications');
@@ -274,8 +277,12 @@ const MainAppContent: React.FC = () => {
         return <AdminServices />;
       case 'admin_officials':
         return <AdminOfficials />;
+      case 'admin_programs':
+        return <AdminPrograms />;
       case 'admin_chatbot':
         return <AdminChatbotKnowledge />;
+      case 'admin_trends':
+        return <AdminTrends />;
       case 'admin_reports':
         return <AdminReports />;
       case 'admin_audit':
@@ -506,9 +513,9 @@ const MainAppContent: React.FC = () => {
 
 
 const MainAppWrapper: React.FC = () => {
-  const { isAuthenticated, restoringSession, switchUserRole, setActiveTab } = useBarangay();
+  const { isAuthenticated, restoringSession, switchUserRole, setIsAuthenticated, setActiveTab } = useBarangay();
 
-  // Deep links: /?verify=CODE, /verify/CODE, /?track=REF, /track/REF, or #tab=...
+  // Deep links: /?verify=CODE, /verify/CODE, /?track=REF, /track/REF
   useEffect(() => {
     if (typeof window === 'undefined' || restoringSession) return;
     const params = new URLSearchParams(window.location.search);
@@ -516,12 +523,18 @@ const MainAppWrapper: React.FC = () => {
     const verifyMatch = params.get('verify') || path.match(/^\/verify\/([^/?#]+)/i)?.[1];
     const trackMatch = params.get('track') || path.match(/^\/track\/([^/?#]+)/i)?.[1];
     if (verifyMatch) {
-      if (!isAuthenticated) switchUserRole('guest');
+      if (!isAuthenticated) {
+        switchUserRole('guest');
+        setIsAuthenticated(true);
+      }
       setActiveTab('qr_verify');
       return;
     }
     if (trackMatch) {
-      if (!isAuthenticated) switchUserRole('guest');
+      if (!isAuthenticated) {
+        switchUserRole('guest');
+        setIsAuthenticated(true);
+      }
       setActiveTab('tracking');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -529,6 +542,19 @@ const MainAppWrapper: React.FC = () => {
 
   // Opened from a staff invite link: that page handles signing up or in, then reloads the app.
   const [joinCode] = useState(joinCodeFromAddress);
+
+  // Opened from the QR code on a document: go straight to the check page, as a guest if not
+  // signed in. The page checks the code and removes it from the address.
+  const [scanned] = useState(() => !joinCode && !!linkFromAddress());
+  useEffect(() => {
+    if (!scanned || restoringSession) return;
+    if (!isAuthenticated) {
+      switchUserRole('guest');
+      setIsAuthenticated(true);
+    }
+    setActiveTab('qr_verify');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scanned, restoringSession]);
   if (usingSupabase && joinCode) return <StaffJoinPage code={joinCode} />;
 
   // After a refresh, wait for the saved sign-in instead of flashing the welcome page.
