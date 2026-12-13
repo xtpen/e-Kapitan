@@ -108,10 +108,12 @@ export const CourtReservationView: React.FC = () => {
     if (activity.trim().length < 3) errs.activity = t('Tell us what it is for, like basketball practice.');
     setErrors(errs);
     if (Object.keys(errs).length || !slotId) return;
-    const created = createCourtReservation({ date, slotId, activity: activity.trim() });
-    setJustSent(created);
-    setSlotId(null);
-    setActivity('');
+    createCourtReservation({ date, slotId, activity: activity.trim() }, saved => {
+      if (!saved) return;
+      setJustSent(saved);
+      setSlotId(null);
+      setActivity('');
+    });
   };
 
   const bookingRow = (r: CourtReservation, tappable: boolean) => (
@@ -126,7 +128,7 @@ export const CourtReservationView: React.FC = () => {
       sub={
         <>
           {shortDate(r.date, locale)}, {slotLabel(r.slotId)}
-          {r.status === 'declined' && r.notes && <span className="block break-words">{r.notes}</span>}
+          {(r.status === 'declined' || r.status === 'cancelled') && r.notes && <span className="block break-words">{r.notes}</span>}
         </>
       }
       trailing={<StatusPill tone={courtStatus[r.status].tone}>{t(courtStatus[r.status].label)}</StatusPill>}

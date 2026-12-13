@@ -14,7 +14,7 @@ export default {
   Verify: 'Suriin',
 
   /* Track */
-  'Track a request': 'Subaybayan ang request',
+  'Track a request': 'I-track ang request',
   'Type the tracking number you got to see where it is.': 'I-type ang tracking number na natanggap mo para makita kung nasaan na ito.',
   'Enter the tracking number you got.': 'Ilagay ang tracking number na natanggap mo.',
   'It starts with REQ, INC, PRT or CRT, like REQ-2026-0819.': 'Nagsisimula ito sa REQ, INC, PRT o CRT, gaya ng REQ-2026-0819.',

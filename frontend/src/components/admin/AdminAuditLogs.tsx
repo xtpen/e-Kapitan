@@ -40,7 +40,10 @@ export const AdminAuditLogs: React.FC = () => {
   const selected = shown.find(l => l.id === selectedId) ?? shown[0];
 
   const exportCsv = () => {
-    const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+    const esc = (v: string) => {
+      const s = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+      return `"${s.replace(/"/g, '""')}"`;
+    };
     const rows = [
       ['When', 'Who', 'Role', 'Type', 'What happened', 'Details'],
       ...shown.map(l => [formatShortDateTime(l.timestamp), l.userName, l.userRole, KIND_LABEL[l.category], sentence(l.action), l.details]),

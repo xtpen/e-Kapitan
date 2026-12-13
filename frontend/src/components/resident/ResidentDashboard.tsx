@@ -78,7 +78,7 @@ export const ResidentDashboard: React.FC = () => {
           tab: 'tracking',
         }
       : {
-          tone: 'bg-navy text-white',
+          tone: 'bg-navy-panel border border-navy-panel-line text-white',
           icon: <FileText />,
           iconTone: 'navy' as IconTone,
           title: t('Need a barangay paper?'),

@@ -146,8 +146,25 @@ export const loadPublicData = async (): Promise<PublicData> => {
 /** Plain words for database errors shown to staff. */
 export const friendlyDbError = (message: string): string => {
   const m = message.toLowerCase();
-  // Rules the database explains in its own words (supabase/migrations/007_staff_accounts.sql).
+  // Rules the database explains in its own words (supabase/schema.sql guards & triggers).
   if (m.includes('at least one active super administrator')) return 'Keep at least one active super administrator. Make someone else one first.';
+  if (
+    m.includes('the court is closed') ||
+    m.includes('pick today or a later day') ||
+    m.includes('up to 60 days ahead') ||
+    m.includes('monday to friday') ||
+    m.includes('already passed') ||
+    m.includes('not available online') ||
+    m.includes('too many reports') ||
+    m.includes('attach up to 5 photos') ||
+    m.includes('attach only photos you added') ||
+    m.includes('some details are too long or missing') ||
+    m.includes('only a super administrator') ||
+    m.includes("can't change your own account") ||
+    m.includes('only cancel your')
+  ) {
+    return message;
+  }
   if (m.includes('duplicate key') && m.includes('profile_id')) return 'That app account already belongs to another staff member.';
   if (m.includes('row-level security') || m.includes('permission denied')) return 'Your account doesn’t have access to change this.';
   if (m.includes('duplicate key')) return 'That already exists.';

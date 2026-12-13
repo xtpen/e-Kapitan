@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { CircleAlert, CircleCheck, CircleX, ShieldX, WifiOff } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Camera, CircleAlert, CircleCheck, CircleX, ShieldX, WifiOff, X } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import type { DocumentRequest } from '../../types';
 import { usingSupabase } from '../../lib/supabase';
@@ -44,8 +44,80 @@ export const DocumentVerification: React.FC = () => {
   const [error, setError] = useState<string>();
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [checked, setChecked] = useState('');
+  const [scanning, setScanning] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canScan =
+    typeof window !== 'undefined' &&
+    'BarcodeDetector' in window &&
+    Boolean(navigator.mediaDevices?.getUserMedia);
 
-  const captain = officials.find(o => o.position === 'Barangay Captain' && o.status === 'Active (Incumbent)');
+  const extractScanned = (raw: string): { code: string; hash?: string } => {
+    const trimmed = raw.trim();
+    try {
+      const u = new URL(trimmed);
+      const q = u.searchParams.get('verify') || u.pathname.match(/^\/verify\/([^/?#]+)/i)?.[1];
+      const h = u.searchParams.get('h') || undefined;
+      if (q) return { code: decodeURIComponent(q).trim(), hash: h };
+    } catch {
+      /* plain code, not a URL */
+    }
+    return { code: trimmed };
+  };
+
+  // Camera QR scanner loop when scanning is open.
+  useEffect(() => {
+    if (!scanning || !canScan) return;
+    let cancelled = false;
+    let stream: MediaStream | null = null;
+    let raf = 0;
+
+    const start = async () => {
+      try {
+        setScanError(null);
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+        if (cancelled) {
+          stream.getTracks().forEach(tr => tr.stop());
+          return;
+        }
+        const video = videoRef.current;
+        if (!video) return;
+        video.srcObject = stream;
+        await video.play();
+        // @ts-expect-error BarcodeDetector is not yet in standard TS DOM lib
+        const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+        const tick = async () => {
+          if (cancelled || !videoRef.current) return;
+          try {
+            const found = await detector.detect(videoRef.current);
+            const raw = found?.[0]?.rawValue as string | undefined;
+            if (raw) {
+              const extracted = extractScanned(raw);
+              setScanning(false);
+              setCode(extracted.code);
+              verify(extracted.code, extracted.hash);
+              return;
+            }
+          } catch {
+            /* keep scanning */
+          }
+          raf = window.requestAnimationFrame(tick);
+        };
+        raf = window.requestAnimationFrame(tick);
+      } catch {
+        if (!cancelled) setScanError(t('Could not open the camera. Check camera permissions or type the code instead.'));
+      }
+    };
+    void start();
+    return () => {
+      cancelled = true;
+      if (raf) window.cancelAnimationFrame(raf);
+      stream?.getTracks().forEach(tr => tr.stop());
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scanning]);
+
+  const captain = officials.find(o => /captain|punong/i.test(o.position) && o.status === 'Active (Incumbent)');
 
   const verify = (raw: string, qrHash?: string) => {
     const clean = raw.trim();
@@ -124,6 +196,15 @@ export const DocumentVerification: React.FC = () => {
             )}
           </Field>
           <FormActions>
+            {canScan && (
+              <Button
+                variant="secondary"
+                icon={<Camera className="w-4 h-4" aria-hidden="true" />}
+                onClick={() => setScanning(s => !s)}
+              >
+                {scanning ? t('Stop camera') : t('Scan QR code')}
+              </Button>
+            )}
             {!usingSupabase && (
               <Button
                 variant="secondary"
@@ -138,6 +219,21 @@ export const DocumentVerification: React.FC = () => {
             <Button variant="brand" type="submit">{t('Check')}</Button>
           </FormActions>
         </form>
+        {scanning && (
+          <div className="mt-4 rounded-control border border-line bg-surface-muted p-3">
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="text-meta font-semibold text-ink">{t('Point your camera at the QR code')}</span>
+              <Button variant="secondary" size="sm" icon={<X className="w-4 h-4" aria-hidden="true" />} onClick={() => setScanning(false)}>
+                {t('Close')}
+              </Button>
+            </div>
+            {scanError ? (
+              <p role="alert" className="text-meta text-danger-fg">{scanError}</p>
+            ) : (
+              <video ref={videoRef} playsInline muted className="w-full max-h-64 rounded-control bg-black object-cover" />
+            )}
+          </div>
+        )}
       </Section>
 
       <div aria-live="polite" className="empty:hidden">

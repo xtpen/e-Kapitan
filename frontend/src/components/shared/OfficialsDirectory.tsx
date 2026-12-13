@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useBarangay } from '../../context/BarangayContext';
+import { useT } from '../../i18n';
 import { Card, Field, Input, PageHeader, StatusPill, initialsOf } from '../ui';
 
 /**
@@ -8,24 +9,25 @@ import { Card, Field, Input, PageHeader, StatusPill, initialsOf } from '../ui';
  */
 export const OfficialsDirectory: React.FC = () => {
   const { officials } = useBarangay();
+  const t = useT();
   const [searchQuery, setSearchQuery] = useState('');
 
-  const q =searchQuery.trim().toLowerCase();
+  const q = searchQuery.trim().toLowerCase();
   const shown = officials
     .filter(o => o.status === 'Active (Incumbent)' || o.status === 'On Leave (Absent)')
     .filter(o => !q || [o.name, o.position, o.committee].some(v => v.toLowerCase().includes(q)));
 
   return (
     <div className="max-w-[1200px]">
-      <PageHeader title="Barangay Officials" description="Meet your officials and the committees they lead." />
+      <PageHeader title={t('Barangay Officials')} description={t('Meet your officials and the committees they lead.')} />
 
       <Card className="mb-5">
-        <Field label="Search officials" className="[&>label]:mt-0">
+        <Field label={t('Search officials')} className="[&>label]:mt-0">
           {p => (
             <Input
               {...p}
               type="search"
-              placeholder="Name, position or committee"
+              placeholder={t('Name, position or committee')}
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
             />
@@ -37,8 +39,8 @@ export const OfficialsDirectory: React.FC = () => {
         <Card>
           <p className="text-meta text-muted">
             {searchQuery.trim()
-              ? `No officials match “${searchQuery}”. Try another name or committee.`
-              : 'The barangay hasn’t listed its officials yet. Please check again soon.'}
+              ? t('No officials match “{q}”. Try another name or committee.', { q: searchQuery })
+              : t('The barangay hasn’t listed its officials yet. Please check again soon.')}
           </p>
         </Card>
       ) : (
@@ -62,25 +64,36 @@ export const OfficialsDirectory: React.FC = () => {
                     <p className="text-meta text-muted">{o.position}</p>
                     {o.status === 'On Leave (Absent)' && (
                       <StatusPill tone="warning" className="mt-1.5">
-                        On leave
+                        {t('On leave')}
                       </StatusPill>
                     )}
                   </div>
                 </div>
                 <dl className="mt-4 pt-4 border-t border-line-soft grid gap-2.5 text-meta">
                   <div>
-                    <dt className="text-muted">Committee</dt>
+                    <dt className="text-muted">{t('Committee')}</dt>
                     <dd className="font-semibold">{o.committee}</dd>
                   </div>
                   <div>
-                    <dt className="text-muted">Contact</dt>
+                    <dt className="text-muted">{t('Contact')}</dt>
                     <dd>
-                      <a
-                        href={`mailto:${o.contactDetails}`}
-                        className="font-semibold text-primary-strong hover:underline underline-offset-4 break-all"
-                      >
-                        {o.contactDetails}
-                      </a>
+                      {o.contactDetails.includes('@') ? (
+                        <a
+                          href={`mailto:${o.contactDetails.trim()}`}
+                          className="font-semibold text-primary-strong hover:underline underline-offset-4 break-all"
+                        >
+                          {o.contactDetails}
+                        </a>
+                      ) : /[\d+]/.test(o.contactDetails) ? (
+                        <a
+                          href={`tel:${o.contactDetails.replace(/[^+\d]/g, '')}`}
+                          className="font-semibold text-primary-strong hover:underline underline-offset-4 break-all"
+                        >
+                          {o.contactDetails}
+                        </a>
+                      ) : (
+                        <span className="font-semibold text-ink break-words">{o.contactDetails}</span>
+                      )}
                     </dd>
                   </div>
                 </dl>

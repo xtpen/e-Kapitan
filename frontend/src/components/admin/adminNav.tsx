@@ -147,6 +147,6 @@ export const adminNavFor = (role: string, unread = 0, accountsWaiting = 0, acces
 export const adminBottomNav: NavItem[] = [
   { id: 'admin_overview', label: 'Overview', icon: icon(LayoutDashboard) },
   { id: 'admin_documents', label: 'Requests', icon: icon(FileText), alsoActiveFor: ['admin_complaints', 'admin_printing'] },
-  { id: 'admin_court', label: 'Calendar', icon: icon(CalendarDays) },
+  { id: 'admin_court', label: 'Calendar', icon: icon(CalendarDays), alsoActiveFor: ['admin_appointments'] },
   { id: OPEN_MENU, label: 'More', icon: icon(Menu) },
 ];

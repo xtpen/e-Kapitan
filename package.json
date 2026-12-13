@@ -6,7 +6,7 @@
     "install:all": "npm --prefix frontend install && npm --prefix backend install",
     "dev:frontend": "npm --prefix frontend run dev",
     "dev:backend": "npm --prefix backend run dev",
-    "typecheck": "npm --prefix frontend run typecheck",
+    "typecheck": "npm --prefix frontend run typecheck && npm --prefix backend run typecheck",
     "build": "npm --prefix frontend run build && npm --prefix backend run build",
     "start": "npm --prefix backend start"
   }

@@ -17,6 +17,7 @@ import {
 } from '../ui';
 import { BARANGAY } from '../../config/barangay';
 import { buildOverview } from './overviewInsights';
+import { canOpen } from './adminNav';
 import { useAccounts } from './accountsStore';
 
 
@@ -36,8 +37,9 @@ const toTime = dateTimeValue;
  * where requests come from, what's waiting, and recent activity. Phones put what's waiting first.
  */
 export const AdminOverview: React.FC = () => {
-  const { documentRequests, incidents, printRequests, courtReservations, auditLogs, setActiveTab, currentUser } = useBarangay();
-  const { waiting: accountsWaiting } = useAccounts(currentUser.id);
+  const { documentRequests, incidents, printRequests, courtReservations, auditLogs, setActiveTab, currentUser, myAccess } = useBarangay();
+  const canAccounts = canOpen('admin_accounts', myAccess);
+  const { waiting: accountsWaiting } = useAccounts(currentUser.id, canAccounts);
 
   const now = new Date();
   const monthLabel = now.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
@@ -97,20 +99,24 @@ export const AdminOverview: React.FC = () => {
         sortKey: Date.parse(a.createdAt),
       })),
     ];
-    return items.sort((a, b) => a.sortKey - b.sortKey);
-  }, [documentRequests, incidents, printRequests, courtReservations, accountsWaiting]);
+    return items.filter(i => canOpen(i.tab, myAccess)).sort((a, b) => a.sortKey - b.sortKey);
+  }, [documentRequests, incidents, printRequests, courtReservations, accountsWaiting, myAccess]);
 
   const chartData = [
-    { label: 'Documents', value: documentRequests.length, onSelect: () => setActiveTab('admin_documents') },
-    { label: 'Printing', value: printRequests.length, onSelect: () => setActiveTab('admin_printing') },
-    { label: 'Court', value: courtReservations.length, onSelect: () => setActiveTab('admin_court') },
-    { label: 'Reports', value: incidents.length, onSelect: () => setActiveTab('admin_complaints') },
-  ];
+    { label: 'Documents', value: documentRequests.length, tab: 'admin_documents', onSelect: () => setActiveTab('admin_documents') },
+    { label: 'Printing', value: printRequests.length, tab: 'admin_printing', onSelect: () => setActiveTab('admin_printing') },
+    { label: 'Court', value: courtReservations.length, tab: 'admin_court', onSelect: () => setActiveTab('admin_court') },
+    { label: 'Reports', value: incidents.length, tab: 'admin_complaints', onSelect: () => setActiveTab('admin_complaints') },
+  ].filter(d => canOpen(d.tab, myAccess));
 
   const recent = auditLogs.slice(0, 5);
 
   const exportReport = () => {
-    const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
+    const esc = (v: string | number) => {
+      const s = String(v);
+      const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const lines = [
       [`eKapitan overview, Barangay ${BARANGAY}`, dayLabel],
       [],
@@ -142,7 +148,7 @@ export const AdminOverview: React.FC = () => {
     { label: 'Problem reports', value: incidents.length, waiting: incidents.filter(i => i.status === 'received').length, icon: <TriangleAlert />, tone: 'bg-warning-bg text-warning-fg', tab: 'admin_complaints' },
     { label: 'Print jobs', value: printRequests.length, waiting: printRequests.filter(p => p.status === 'pending').length, icon: <Printer />, tone: 'bg-info-bg text-info-fg', tab: 'admin_printing' },
     { label: 'Court bookings', value: courtReservations.length, waiting: courtReservations.filter(c => c.status === 'pending').length, icon: <CircleDot />, tone: 'bg-success-bg text-success-fg', tab: 'admin_court' },
-  ];
+  ].filter(s => canOpen(s.tab, myAccess));
 
   const statTiles = (
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 lg:gap-4">

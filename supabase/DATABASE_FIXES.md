@@ -40,7 +40,7 @@ The fix needs migrations **002 to 010** first. In **SQL Editor → New query**, 
 select
   to_regclass('public.appointments')   is not null as has_005,
   to_regclass('public.staff_invites')  is not null as has_008,
-  to_regclass('public.audit_logs')     is not null as has_009;
+  exists (select 1 from pg_trigger where tgname = 'audit_logs_stamp') as has_009;
 ```
 
 All three should be `true`. If one is `false`, run the missing files from `supabase/migrations/` in number order first.

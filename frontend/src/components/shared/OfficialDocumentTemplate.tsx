@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import QRCode from 'qrcode';
 import { createPortal } from 'react-dom';
+import QRCode from 'qrcode';
 import { Printer, X } from 'lucide-react';
 import { useBackToClose } from '../../lib/backStack';
 import { useBarangay } from '../../context/BarangayContext';
@@ -65,7 +65,7 @@ export const OfficialDocumentTemplate: React.FC<Props> = ({ document: doc, onClo
 
   const service = services.find(s => s.id === doc.documentType);
   const title = TITLES[doc.documentType] ?? 'Barangay Certification';
-  const place = `${doc.purok}, Barangay ${BARANGAY}, ${CITY}, ${PROVINCE}`;
+  const place = [doc.purok?.trim(), `Barangay ${BARANGAY}`, CITY, PROVINCE].filter(Boolean).join(', ');
   const purpose = doc.purpose || 'general purposes';
   const free = doc.isFreeDueToExemption || doc.fee === 0;
 

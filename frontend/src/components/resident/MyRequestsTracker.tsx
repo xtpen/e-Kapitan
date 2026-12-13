@@ -89,7 +89,7 @@ const OPEN_LABEL: Record<ActivityKind, string> = {
 };
 
 export const MyRequestsTracker: React.FC = () => {
-  const { documentRequests, incidents, printRequests, courtReservations, courtSlots, appointments, setActiveTab, setSelectedDocumentForPrint } =
+  const { documentRequests, incidents, printRequests, courtReservations, courtSlots, appointments, activeTab, setActiveTab, setSelectedDocumentForPrint } =
     useBarangay();
   const { rows } = useResidentActivity();
   const reduce = useReducedMotion();
@@ -437,8 +437,9 @@ export const MyRequestsTracker: React.FC = () => {
         </>
       )}
 
-      {/* Phones: floating + above the bottom bar (rendered outside the page so the page transition can't move it) */}
-      {createPortal(newButton('lg:hidden fixed right-4 z-30 w-14 h-14 shadow-[0_8px_20px_-4px_rgb(18_48_79/0.5)] bottom-[calc(80px+env(safe-area-inset-bottom))]'), document.body)}
+      {/* Phones: floating + above the bottom bar (only when Requests is active so it can't ghost during swipe-back) */}
+      {activeTab === 'tracking' &&
+        createPortal(newButton('lg:hidden fixed right-4 z-30 w-14 h-14 shadow-[0_8px_20px_-4px_rgb(18_48_79/0.5)] bottom-[calc(80px+env(safe-area-inset-bottom))]'), document.body)}
 
       <Sheet
         open={sheet}

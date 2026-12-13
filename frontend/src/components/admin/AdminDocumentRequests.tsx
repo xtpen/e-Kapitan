@@ -203,7 +203,11 @@ export const AdminDocumentRequests: React.FC = () => {
   };
 
   const exportList = () => {
-    const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
+    const esc = (v: string | number) => {
+      const s = String(v);
+      const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const rows = [
       ['Reference', 'Priority', 'Why', 'Resident', 'Document', 'Purpose', 'Status', 'Received', 'Handled by'],
       ...shown.map(d => [

@@ -37,6 +37,12 @@ export const AppointmentsView: React.FC = () => {
 
   const options = [...services.map(s => ({ value: s.title, label: s.title })), ...OTHER_SERVICES.map(o => ({ ...o, label: t(o.label) }))];
   const [service, setService] = useState<string>(options[0]?.value ?? '');
+  const [serviceTouched, setServiceTouched] = useState(false);
+  React.useEffect(() => {
+    if (!serviceTouched && services.length > 0 && !services.some(s => s.title === service)) {
+      setService(services[0].title);
+    }
+  }, [services, service, serviceTouched]);
   const chosen = services.find(s => s.title === service);
 
   const today = todayISO();
@@ -119,17 +125,22 @@ export const AppointmentsView: React.FC = () => {
     setErrors(errs);
     if (Object.keys(errs).length || !timeSlot || !date) return;
 
-    const created = bookAppointment({
-      residentName: currentUser.name,
-      residentId: currentUser.residentId ?? currentUser.id,
-      contactNumber: resident?.contactNumber ?? '',
-      serviceTitle: service,
-      date,
-      timeSlot,
-      status: 'confirmed',
-    });
-    setJustBooked(created);
-    setTimeSlot(null);
+    bookAppointment(
+      {
+        residentName: currentUser.name,
+        residentId: currentUser.residentId ?? currentUser.id,
+        contactNumber: resident?.contactNumber ?? '',
+        serviceTitle: service,
+        date,
+        timeSlot,
+        status: 'confirmed',
+      },
+      saved => {
+        if (!saved) return;
+        setJustBooked(saved);
+        setTimeSlot(null);
+      },
+    );
   };
 
   const labelFor = (value: string) => options.find(o => o.value === value)?.label ?? value;
@@ -157,7 +168,18 @@ export const AppointmentsView: React.FC = () => {
         <div role="radiogroup" aria-labelledby="visit-need-title" className="grid gap-2">
           {options.map(o => {
             const Icon = services.some(s => s.title === o.value) ? FileText : Handshake;
-            return <Choice key={o.value} selected={service === o.value} onSelect={() => setService(o.value)} label={o.label} icon={<Icon />} />;
+            return (
+              <Choice
+                key={o.value}
+                selected={service === o.value}
+                onSelect={() => {
+                  setServiceTouched(true);
+                  setService(o.value);
+                }}
+                label={o.label}
+                icon={<Icon />}
+              />
+            );
           })}
         </div>
 

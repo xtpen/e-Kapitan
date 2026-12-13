@@ -103,9 +103,14 @@ export const toResident = (r: Partial<Resident>): Partial<ResidentRow> => {
 };
 
 /** Head name and member count come from the residents, so they never go stale. */
-export const fromHousehold = (h: HouseholdRow, residents: Resident[]): Household => {
-  const members = residents.filter(r => r.householdId === h.id);
-  const head = residents.find(r => r.id === h.head_resident_id) ?? members.find(r => r.isHouseholdHead);
+export const fromHousehold = (
+  h: HouseholdRow,
+  residents: Resident[],
+  byHousehold?: Map<string, Resident[]>,
+  byId?: Map<string, Resident>,
+): Household => {
+  const members = byHousehold ? (byHousehold.get(h.id) ?? []) : residents.filter(r => r.householdId === h.id);
+  const head = (h.head_resident_id ? (byId ? byId.get(h.head_resident_id) : residents.find(r => r.id === h.head_resident_id)) : undefined) ?? members.find(r => r.isHouseholdHead);
   return {
     id: h.id,
     householdNumber: h.household_number,
@@ -133,9 +138,24 @@ export async function loadResidents(): Promise<{ residents: Resident[]; househol
     if (!data || data.length < 1000) break;
   }
   const residents = rows.map(fromResident);
-  const { data: hh, error } = await supabase.from('households').select('*');
-  if (error) throw new Error(error.message);
-  return { residents, households: ((hh ?? []) as HouseholdRow[]).map(h => fromHousehold(h, residents)) };
+  const hhRows: HouseholdRow[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data: hh, error } = await supabase.from('households').select('*').order('id').range(from, from + 999);
+    if (error) throw new Error(error.message);
+    hhRows.push(...((hh ?? []) as HouseholdRow[]));
+    if (!hh || hh.length < 1000) break;
+  }
+  const byHousehold = new Map<string, Resident[]>();
+  const byId = new Map<string, Resident>();
+  for (const r of residents) {
+    byId.set(r.id, r);
+    if (r.householdId) {
+      const list = byHousehold.get(r.householdId);
+      if (list) list.push(r);
+      else byHousehold.set(r.householdId, [r]);
+    }
+  }
+  return { residents, households: hhRows.map(h => fromHousehold(h, residents, byHousehold, byId)) };
 }
 
 /* ---------- Possible duplicate records (migrations/013) ---------- */

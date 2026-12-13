@@ -34,7 +34,7 @@ const WAIVERS = [
 ];
 
 const MAX_ID_BYTES = 5 * 1024 * 1024;
-const ID_TYPES = ['image/jpeg', 'image/png', 'application/pdf'];
+const ID_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'application/pdf'];
 
 type T = ReturnType<typeof useT>;
 
@@ -86,7 +86,8 @@ export const IdPreview: React.FC<{ file: File }> = ({ file }) => {
  * A few fields per step, a short summary before sending, then a simple confirmation.
  */
 export const DocumentRequestWizard: React.FC<DocumentRequestWizardProps> = ({ initialServiceId }) => {
-  const { services, currentUser, createDocumentRequest, setActiveTab, documentRequests } = useBarangay();
+  const { services, residents, currentUser, createDocumentRequest, setActiveTab, documentRequests } = useBarangay();
+  const resident = residents.find(r => r.id === currentUser.residentId);
   const t = useT();
   const service = services.find(s => s.id === initialServiceId);
 
@@ -99,8 +100,8 @@ export const DocumentRequestWizard: React.FC<DocumentRequestWizardProps> = ({ in
   const [purpose, setPurpose] = useState(PURPOSES[0]);
   const [otherPurpose, setOtherPurpose] = useState('');
   const [claimDate, setClaimDate] = useState('');
-  const [mobile, setMobile] = useState('');
-  const [purok, setPurok] = useState(PUROKS[1]);
+  const [mobile, setMobile] = useState(resident?.contactNumber || currentUser.mobile || '');
+  const [purok, setPurok] = useState(resident?.purok && PUROKS.includes(resident.purok) ? resident.purok : PUROKS[0]);
   const [validId, setValidId] = useState<File | null>(null);
   const [wantsWaiver, setWantsWaiver] = useState(false);
   const [waiverReason, setWaiverReason] = useState(WAIVERS[0].value);
@@ -373,7 +374,7 @@ export const DocumentRequestWizard: React.FC<DocumentRequestWizardProps> = ({ in
                 {p => (
                   <FileUpload
                     {...p}
-                    accept=".jpg,.jpeg,.png,.pdf"
+                    accept=".jpg,.jpeg,.png,.webp,.heic,.heif,.pdf"
                     hint={t('Take a photo or choose a file')}
                     files={validId ? [validId] : []}
                     onChange={fs => setValidId(fs[0] ?? null)}

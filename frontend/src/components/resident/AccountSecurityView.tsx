@@ -2,16 +2,9 @@ import React, { useState } from 'react';
 import { ChevronDown, KeyRound, LockKeyhole, MonitorSmartphone, ShieldCheck } from 'lucide-react';
 import { useBarangay } from '../../context/BarangayContext';
 import { useT } from '../../i18n';
-import { Button, Expand, Field, Input, PasswordInput, StatusPill, Switch, useInstantErrors } from '../ui';
+import { friendlyAuthError, supabase, usingSupabase } from '../../lib/supabase';
+import { Button, Expand, Field, PasswordInput, StatusPill, useInstantErrors } from '../ui';
 import { FormActions, IconCircle, List, ListRow, Page, PageTitle, Section } from './kit';
-
-const digits = (v: string) => v.replace(/\D/g, '');
-
-/** "09171234567" → "0917 ••• 4567". */
-const maskMobile = (v: string) => {
-  const d = digits(v);
-  return d.length >= 8 ? `${d.slice(0, 4)} ••• ${d.slice(-4)}` : '09XX ••• ••••';
-};
 
 /** A row that opens a panel under it. Looks exactly like a ListRow. */
 const ExpandRow: React.FC<{
@@ -51,11 +44,8 @@ type Flow = null | 'change' | 'forgot' | 'data';
 
 /** Resident · Account & security. */
 export const AccountSecurityView: React.FC = () => {
-  const { currentUser, residents, addToast } = useBarangay();
-  const resident = residents.find(r => r.id === currentUser.residentId);
+  const { currentUser, addToast } = useBarangay();
   const t = useT();
-
-  const mobileNow = resident?.contactNumber ?? '';
 
   // Only one flow open at a time keeps the screen short and leaves one main button.
   const [open, setOpen] = useState<Flow>(null);
@@ -66,6 +56,7 @@ export const AccountSecurityView: React.FC = () => {
   const [newPw, setNewPw] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
   const [pwErrors, setPwErrors] = useState<{ current?: string; next?: string; confirm?: string }>({});
+  const [savingPw, setSavingPw] = useState(false);
 
   const resetChange = () => {
     setCurrentPw('');
@@ -84,53 +75,64 @@ export const AccountSecurityView: React.FC = () => {
   };
   useInstantErrors({ current: currentPw, next: newPw, confirm: confirmPw }, checkPw, setPwErrors);
 
-  const changePassword = (e: React.FormEvent) => {
+  const changePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     const errs = checkPw();
     setPwErrors(errs);
-    if (Object.keys(errs).length) return;
+    if (Object.keys(errs).length || savingPw) return;
+    if (usingSupabase && supabase) {
+      setSavingPw(true);
+      const { error: checkErr } = await supabase.auth.signInWithPassword({ email: currentUser.email, password: currentPw });
+      if (checkErr) {
+        setSavingPw(false);
+        setPwErrors({ current: t('Your current password is incorrect.') });
+        return;
+      }
+      const { error: updateErr } = await supabase.auth.updateUser({ password: newPw });
+      setSavingPw(false);
+      if (updateErr) {
+        addToast(t('Password not changed'), friendlyAuthError(updateErr.message), 'error');
+        return;
+      }
+    }
     resetChange();
     setOpen(null);
     addToast(t('Password changed'), t('Use it next time you sign in.'), 'success');
   };
 
-  /* Forgot password */
-  const [codeSent, setCodeSent] = useState(false);
-  const [code, setCode] = useState('');
-  const [resetPw, setResetPw] = useState('');
-  const [resetErrors, setResetErrors] = useState<{ code?: string; next?: string }>({});
-  const checkReset = () => {
-    const errs: typeof resetErrors = {};
-    if (!/^\d{6}$/.test(code.trim())) errs.code = t('Enter the 6-digit code from your messages.');
-    if (resetPw.length < 8) errs.next = t('Use at least 8 characters.');
-    return errs;
-  };
-  useInstantErrors({ code, next: resetPw }, checkReset, setResetErrors);
+  /* Forgot password (real Supabase email reset link) */
+  const [resetSent, setResetSent] = useState(false);
+  const [sendingReset, setSendingReset] = useState(false);
 
   const resetForgot = () => {
-    setCodeSent(false);
-    setCode('');
-    setResetPw('');
-    setResetErrors({});
+    setResetSent(false);
   };
 
-  const sendCode = () => {
-    setCodeSent(true);
-    addToast(t('Code sent'), t('Sent to {mobile}.', { mobile: maskMobile(mobileNow) }), 'info');
+  const sendResetEmail = async () => {
+    if (sendingReset) return;
+    if (usingSupabase && supabase) {
+      setSendingReset(true);
+      const { error } = await supabase.auth.resetPasswordForEmail(currentUser.email, { redirectTo: window.location.origin });
+      setSendingReset(false);
+      if (error) {
+        addToast(t('Could not send reset link'), friendlyAuthError(error.message), 'error');
+        return;
+      }
+    }
+    setResetSent(true);
+    addToast(t('Reset link sent'), t('Check your email ({email}) for the password reset link.', { email: currentUser.email }), 'info');
   };
 
-  const setNewPassword = (e: React.FormEvent) => {
-    e.preventDefault();
-    const errs = checkReset();
-    setResetErrors(errs);
-    if (Object.keys(errs).length) return;
-    resetForgot();
-    setOpen(null);
-    addToast(t('Password changed'), t('Use it next time you sign in.'), 'success');
+  const signOutOthers = async () => {
+    if (usingSupabase && supabase) {
+      const { error } = await supabase.auth.signOut({ scope: 'others' });
+      if (error) {
+        addToast(t('Could not sign out other devices'), friendlyAuthError(error.message), 'error');
+        return;
+      }
+    }
+    addToast(t('Signed out'), t('Other devices are signed out.'), 'success');
   };
-
-  /* Privacy */
-  const [showName, setShowName] = useState(false);
 
   return (
     <Page>
@@ -166,8 +168,8 @@ export const AccountSecurityView: React.FC = () => {
                 <Button variant="secondary" onClick={() => setOpen(null)}>
                   {t('Cancel')}
                 </Button>
-                <Button variant="brand" type="submit">
-                  {t('Save')}
+                <Button variant="brand" type="submit" disabled={savingPw}>
+                  {savingPw ? t('Saving…') : t('Save')}
                 </Button>
               </FormActions>
             </form>
@@ -186,45 +188,30 @@ export const AccountSecurityView: React.FC = () => {
             }}
             panelId="as-forgot-pw"
           >
-            {!codeSent ? (
+            {!resetSent ? (
               <div className="px-4 sm:px-5 pb-4 sm:pb-5">
-                <p className="text-ink">{t("We'll send a 6-digit code to {mobile}.", { mobile: maskMobile(mobileNow) })}</p>
+                <p className="text-ink">{t("We'll send a password reset link to {email}.", { email: currentUser.email })}</p>
                 <FormActions>
                   <Button variant="secondary" onClick={() => setOpen(null)}>
                     {t('Cancel')}
                   </Button>
-                  <Button variant="brand" onClick={sendCode}>
-                    {t('Send code')}
+                  <Button variant="brand" disabled={sendingReset} onClick={sendResetEmail}>
+                    {sendingReset ? t('Sending…') : t('Send reset link')}
                   </Button>
                 </FormActions>
               </div>
             ) : (
-              <form noValidate onSubmit={setNewPassword} className="px-4 sm:px-5 pb-4 sm:pb-5">
-                <p className="text-muted">{t('We sent a code to {mobile}.', { mobile: maskMobile(mobileNow) })}</p>
-                <Field label={t('6-digit code')} error={resetErrors.code}>
-                  {p => (
-                    <Input
-                      {...p}
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      maxLength={6}
-                      value={code}
-                      onChange={e => setCode(digits(e.target.value))}
-                    />
-                  )}
-                </Field>
-                <Field label={t('New password')} error={resetErrors.next} help={t('At least 8 characters.')}>
-                  {p => <PasswordInput {...p} autoComplete="new-password" value={resetPw} onChange={e => setResetPw(e.target.value)} />}
-                </Field>
+              <div className="px-4 sm:px-5 pb-4 sm:pb-5">
+                <p className="text-muted">{t('Reset link sent to {email}. Open the email to set a new password.', { email: currentUser.email })}</p>
                 <FormActions>
-                  <Button variant="secondary" onClick={sendCode}>
+                  <Button variant="secondary" disabled={sendingReset} onClick={sendResetEmail}>
                     {t('Send again')}
                   </Button>
-                  <Button variant="brand" type="submit">
-                    {t('Save')}
+                  <Button variant="brand" onClick={() => setOpen(null)}>
+                    {t('Done')}
                   </Button>
                 </FormActions>
-              </form>
+              </div>
             )}
           </ExpandRow>
         </List>
@@ -243,22 +230,14 @@ export const AccountSecurityView: React.FC = () => {
           />
         </List>
         <div className="px-4 sm:px-5 pb-4 sm:pb-5 pt-1">
-          <Button variant="outline" size="sm" onClick={() => addToast(t('Signed out'), t('Other devices are signed out.'), 'success')}>
+          <Button variant="outline" size="sm" onClick={signOutOthers}>
             {t('Sign out of other devices')}
           </Button>
         </div>
       </Section>
 
       <Section flush title={t('Privacy')} id="as-privacy">
-        <div className="px-4 sm:px-5 divide-y divide-line-soft">
-          <Switch
-            label={t('Show my name on public reports')}
-            description={t('When off, others see “A resident” instead of your name.')}
-            checked={showName}
-            onChange={setShowName}
-          />
-        </div>
-        <div className="border-t border-line-soft">
+        <div>
           <ExpandRow
             icon={
               <IconCircle tone="blue">
