@@ -1,14 +1,16 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Mail, MessageSquareText } from 'lucide-react';
 import { Switch } from '../ui';
 import { usePreferences } from '../../context/PreferencesContext';
 import { useBarangay } from '../../context/BarangayContext';
 import { useT } from '../../i18n';
 import { Page, PageTitle, Section } from './kit';
+import { smsOptIn, smsSwitch } from '../../lib/sms';
 
 /*
  * Notification settings (resident portal): what the app sends you outside the app, and where.
- * The app itself always shows updates (the bell on Home). Saved on this device.
+ * The app itself always shows updates (the bell on Home). Saved on this device; the text-message
+ * choice is also saved to the account, because the server decides who gets a text (backend/sms.ts).
  *
  *   Send to (text message, email) · Send me (request updates, reminders, announcements)
  */
@@ -29,6 +31,32 @@ export const NotificationSettingsView: React.FC = () => {
   const email = resident?.email || currentUser.email || '';
   const nowhere = !(prefs.notifySms && mobile) && !(prefs.notifyEmail && email);
 
+  // Signed in on the real system: the account's saved choice wins, and we say if the barangay
+  // hasn't turned texts on yet.
+  const [smsOn, setSmsOn] = useState<boolean | null>(null);
+  useEffect(() => {
+    let live = true;
+    void Promise.all([smsOptIn.get(), smsSwitch.get()]).then(([mine, barangay]) => {
+      if (!live) return;
+      if (mine !== null && mine !== prefs.notifySms) setPref('notifySms', mine);
+      setSmsOn(mine === null ? null : barangay);
+    });
+    return () => {
+      live = false;
+    };
+    // Once, on open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const setSms = (v: boolean) => {
+    setPref('notifySms', v);
+    void smsOptIn.set(v && prefs.notifyRequests);
+  };
+  const setRequests = (v: boolean) => {
+    setPref('notifyRequests', v);
+    void smsOptIn.set(prefs.notifySms && v);
+  };
+  const smsNote = smsOn === false ? ` ${t('The barangay hasn’t turned on text messages yet.')}` : '';
+
   return (
     <Page>
       <PageTitle title={t('Notifications')} sub={t('You always see updates in the app. Choose what we also send you.')} />
@@ -38,10 +66,10 @@ export const NotificationSettingsView: React.FC = () => {
           <Switch
             icon={<MessageSquareText />}
             label={t('Text message')}
-            description={mobile ? t('To {mobile}', { mobile }) : t('Add a mobile number in Your profile first.')}
+            description={mobile ? t('To {mobile}', { mobile }) + smsNote : t('Add a mobile number in Your profile first.')}
             checked={prefs.notifySms && !!mobile}
             disabled={!mobile}
-            onChange={v => setPref('notifySms', v)}
+            onChange={setSms}
           />
           <Switch
             icon={<Mail />}
@@ -62,7 +90,7 @@ export const NotificationSettingsView: React.FC = () => {
             description={t('When a request moves along, is ready, or needs a fix.')}
             checked={prefs.notifyRequests}
             disabled={nowhere}
-            onChange={v => setPref('notifyRequests', v)}
+            onChange={setRequests}
           />
           <Switch
             label={t('Reminders')}

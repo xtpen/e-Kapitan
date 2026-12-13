@@ -14,6 +14,7 @@ import {
   Megaphone,
   Menu,
   MessageSquareText,
+  Smartphone,
   Printer,
   ScrollText,
   Settings,
@@ -40,6 +41,7 @@ const AREA_FOR: Record<string, AccessArea> = {
   admin_announcements: 'management',
   admin_services: 'management',
   admin_chatbot: 'management',
+  admin_sms: 'management',
   admin_reports: 'reports',
   admin_trends: 'reports',
   admin_audit: 'reports',
@@ -95,6 +97,7 @@ export const adminNavGroups: NavGroup[] = [
       { id: 'admin_announcements', label: 'Announcements', icon: icon(Megaphone), hint: "News residents see on their Home page" },
       { id: 'admin_services', label: 'Services', icon: icon(LayoutGrid), hint: "Documents residents can request, with fees" },
       { id: 'admin_chatbot', label: 'Chatbot knowledge', icon: icon(MessageSquareText), hint: "What Ask Kap answers" },
+      { id: 'admin_sms', label: 'Text messages', icon: icon(Smartphone), hint: "Optional SMS to residents and officials" },
     ],
   },
   {
