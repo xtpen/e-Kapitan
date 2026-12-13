@@ -211,6 +211,7 @@ export default {
     'Lagi mong makikita ang mga balita sa app. Piliin kung ano pa ang ipapadala namin sa iyo.',
   'Send to': 'Ipadala sa',
   'To {mobile}': 'Sa {mobile}',
+  'The barangay hasn’t turned on text messages yet.': 'Hindi pa binubuksan ng barangay ang text messages.',
   'To {email}': 'Sa {email}',
   'Add a mobile number in Your profile first.': 'Maglagay muna ng mobile number sa Iyong profile.',
   'Add an email in Your profile first.': 'Maglagay muna ng email sa Iyong profile.',

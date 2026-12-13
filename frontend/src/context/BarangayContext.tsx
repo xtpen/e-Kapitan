@@ -13,6 +13,7 @@ import { uploadFile, uploadIdPhoto } from '../lib/db/uploads';
 import { loadAuditLogs, writeAudit } from '../lib/db/audit';
 import { createInvite, loadMyAccess, loadPersonnel, toPersonnel, type StaffInvite } from '../lib/db/personnel';
 import type { User } from '@supabase/supabase-js';
+import { TEXTED_REPORT_STEPS, TEXTED_REQUEST_STEPS, notifySms, type SmsOutcome } from '../lib/sms';
 import { supabase, usingSupabase, friendlyAuthError, setRememberMe, openedFromResetLink, hasSavedSession } from '../lib/supabase';
 import { savedTextSizeIsLarge } from './preferencesStorage';
 import { devTrouble } from '../lib/devTools';
@@ -1288,6 +1289,13 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
    * Save a change to Supabase. The screen updates right away; if saving fails, the change is
    * undone and staff are told why. In demo mode there is nothing to save.
    */
+  /** Optional SMS: a quiet note when a text went out. Skipped texts are listed on the Text messages page. */
+  const textedToast = (outcome: Promise<SmsOutcome>, ref: string, to?: string) => {
+    void outcome.then((o) => {
+      if (o.sent) addToast('Text message sent', `${to ? `${to} got` : 'The resident got'} a text about ${ref}.`, 'info');
+    });
+  };
+
   const persist = (what: string, run: () => PromiseLike<{ error: { message: string } | null }>, undo: () => void, onSaved?: () => void) => {
     const fail = (message: string) => {
       undo();
@@ -1584,6 +1592,7 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       () => {
         logAudit(`Updated Document Status to ${statusLabels[status]}`, 'Documents', `Request ${ref}. Staff: ${currentUser.name}`);
         addToast(`${ref}: ${statusLabels[status].toLowerCase()}`, 'The resident can see it now.', 'success');
+        if (TEXTED_REQUEST_STEPS.includes(status)) textedToast(notifySms('request', id), ref);
       },
     );
     // Demo: issue it here the way the database does (hash once, on first approval).
@@ -1772,6 +1781,8 @@ export const BarangayProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         () => {
           logAudit(`Updated Incident Status to ${status}`, 'Records', `Incident ${beforeInc.referenceNumber}. Staff: ${currentUser.name}`);
           addToast(`${beforeInc.referenceNumber} updated`, 'The resident can see it now.', 'success');
+          if (TEXTED_REPORT_STEPS.includes(status)) textedToast(notifySms('report', id), beforeInc.referenceNumber);
+          if (assignedTo && assignment?.officialId) textedToast(notifySms('assigned', id), beforeInc.referenceNumber, assignedTo);
         },
       );
     }
